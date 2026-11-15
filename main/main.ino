@@ -1,0 +1,387 @@
+/*
+ * PathWatch — ESP32 road-surface anomaly detector
+ *
+ * "PathWatch: Development of a Low-Cost IoT-Based Road Surface Anomaly
+ *  Detection and GPS Mapping System Using an ESP32 and Accelerometer"
+ *
+ * Detects road defects from vertical acceleration, tags them with GPS, buffers
+ * them to flash, and hands them off by either route:
+ *
+ *   (a) BLE -> phone -> Supabase     always available, phone is the gateway
+ *   (b) WiFi -> Edge Function        optional, no phone needed
+ *
+ * A detection that reaches the server by both routes collapses into one map
+ * pin, because the dedupe key is <device_uid>:<epoch_seconds>. That is also
+ * why DETECTION_COOLDOWN_MS must stay above one second.
+ *
+ * ── Wiring (ESP32-WROOM-32) ─────────────────────────────────────────────
+ *   MPU-6050   VCC->3V3  GND->GND  SCL->22  SDA->21  AD0->GND
+ *   GPS        VIN->3V3  GND->GND  TX->16   RX->17
+ *   Battery    LiPo+ ──[100k]──┬──[100k]── GND, junction -> GPIO 34
+ *   LED        on-board GPIO 2
+ *
+ * Mount RIGIDLY to the vehicle frame. Anything compliant — a seat, a bag, a
+ * phone cradle — filters out the exact transient you are trying to measure.
+ *
+ * ── OLED: CURRENTLY DISABLED ────────────────────────────────────────────
+ *   Every display call is commented out with a //OLED// marker, and
+ *   display.h has been MOVED OUT of this folder to ../disabled/display.h.
+ *
+ *   The move is not tidiness: Arduino's library resolver scans every file in
+ *   the sketch folder for #include directives, so leaving display.h here
+ *   would still have demanded the Adafruit SSD1306 and GFX libraries even
+ *   though nothing includes it. Out of the folder, they are not needed.
+ *
+ *   Disabled because the panel showed speckle and would not refresh, which
+ *   is a controller/geometry mismatch rather than a dead screen — see
+ *   test/test_oled_identify.
+ *
+ *   To re-enable, once the right driver is known:
+ *     mv ../disabled/display.h .
+ *     sed -i 's|//OLED// ||; s|//OLED//||' main.ino
+ *   then correct the panel type in display.h, which hard-codes
+ *   Adafruit_SSD1306{128, 64, ...} and is very likely wrong for your panel.
+ *
+ * ── Libraries ───────────────────────────────────────────────────────────
+ *   Adafruit GPS Library          — Library Manager
+ *   everything else ships with the ESP32 Arduino core
+ *
+ * ── Before first run ────────────────────────────────────────────────────
+ *   1. Work through test/ in order; do not skip to this sketch
+ *   2. cp secrets_example.h secrets.h   (only if WIFI_UPLOAD_ENABLED)
+ *   3. Flash, open Serial at 115200, send 'c' to calibrate while holding still
+ */
+
+#include "config.h"
+#include "imu.h"
+#include "gps_unit.h"
+#include "detection.h"
+#include "buffer_store.h"
+#include "ble_link.h"
+#include "ble_console.h"
+//OLED// #include "display.h"
+
+#ifdef WIFI_UPLOAD_ENABLED
+// secrets.h is now a FALLBACK, not a requirement: credentials normally come
+// from the setup portal and live in NVS. Compile-time secrets remain useful
+// for a bench unit you reflash constantly.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#define HAVE_SECRETS 1
+#endif
+#include "provisioning.h"
+#include "uploader.h"
+Uploader     uploader;
+Provisioning prov;
+#endif
+
+Imu         imu;
+GpsUnit     gps;
+//OLED// Display     oled;
+Detector    detector;
+BufferStore buffer;
+BleLink     ble;
+BleConsole  console;
+
+String deviceUid;
+uint32_t lastSampleUs = 0;
+uint32_t lastReportMs = 0;
+uint32_t detectionsThisSession = 0;
+
+/// Stable identity derived from the factory-programmed MAC. The server
+/// de-duplicates against this, so it must never change for a given unit.
+static String chipUid() {
+  uint64_t mac = ESP.getEfuseMac();
+  char buf[20];
+  snprintf(buf, sizeof(buf), "PW-%04X%08X",
+           (uint16_t)(mac >> 32), (uint32_t)mac);
+  return String(buf);
+}
+
+/// Millivolts at the cell, or 0 when the divider is not wired.
+static int readBatteryMv() {
+  uint32_t total = 0;
+  for (int i = 0; i < 32; i++) { total += analogRead(PIN_BATTERY); delayMicroseconds(100); }
+  float raw = total / 32.0f;
+  // 2:1 divider, 12-bit ADC, 3.3V reference.
+  int mv = (int)((raw / 4095.0f) * 3.3f * 2.0f * 1000.0f);
+  // Anything this low is a floating pin, not a discharged cell — a LiPo that
+  // actually read 500 mV would be destroyed.
+  return mv < BATTERY_MIN_VALID_MV ? 0 : mv;
+}
+
+static void runCalibration() {
+  LOGF("\nHold the unit STILL for 3 seconds...\n");
+  //OLED// oled.showMessage("Calibrating...", "hold still");
+  digitalWrite(PIN_LED, HIGH);
+  bool ok = imu.calibrate(3000);
+  digitalWrite(PIN_LED, LOW);
+
+  if (ok) {
+    LOGF("Calibrated. Baseline %.4f g (saved to flash)\n\n", imu.baseline());
+    //OLED// oled.showMessage("Calibrated", "ready");
+  } else {
+    // Report the measurement, not a list of guesses. "Moving, or
+    // misconfigured" named two causes and distinguished neither.
+    LOGF("Calibration FAILED: %s\n",
+         imu.lastError() ? imu.lastError() : "unknown");
+    LOGF("  measured %.4f g over %d samples (expected ~1.0000 g)\n",
+         imu.lastMeasured(), imu.lastSamples());
+    Serial.printf("  ACCEL_CONFIG reads 0x%02X (expected 0x08 for +/-4g)\n",
+                  imu.accelConfig());
+    Serial.println(F("  Keeping the previous baseline.\n"));
+    //OLED// oled.showMessage("Calibration FAILED", "unit was moving?");
+  }
+  ble.refreshStatus();
+}
+
+/// One place both the USB console and the BLE terminal land.
+static void handleCommand(char c);
+
+#ifdef WIFI_UPLOAD_ENABLED
+/*
+ * True if the BOOT button is pressed in the first few seconds after power-up.
+ *
+ * Note the timing: GPIO0 held LOW *during* reset puts the ESP32 into flash
+ * download mode before our code ever runs, so "hold BOOT while powering on"
+ * cannot work. Press it just after the unit starts instead.
+ */
+static bool setupRequested() {
+  pinMode(PIN_SETUP, INPUT_PULLUP);
+  const uint32_t until = millis() + SETUP_HOLD_WINDOW_MS;
+  while ((int32_t)(until - millis()) > 0) {
+    if (digitalRead(PIN_SETUP) == LOW) {
+      delay(50);                                   // debounce
+      if (digitalRead(PIN_SETUP) == LOW) {
+        Serial.println(F("BOOT pressed — opening setup portal."));
+        return true;
+      }
+    }
+    digitalWrite(PIN_LED, (millis() / 500) % 2);
+    delay(10);
+  }
+  digitalWrite(PIN_LED, LOW);
+  return false;
+}
+#endif
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_LED, OUTPUT);
+  analogReadResolution(12);
+  analogSetPinAttenuation(PIN_BATTERY, ADC_11db);
+  while (!Serial && millis() < 3000) {}
+
+  deviceUid = chipUid();
+  Serial.println();
+  Serial.println(F("=========================================="));
+  Serial.printf ("  PathWatch %s\n", FIRMWARE_VERSION);
+  Serial.printf ("  Device UID: %s\n", deviceUid.c_str());
+  Serial.println(F("=========================================="));
+
+#ifdef WIFI_UPLOAD_ENABLED
+  // Deliberately before the IMU and GPS init, both of which trap forever on
+  // failure. A unit with nothing wired to it must still be provisionable.
+  prov.load();
+  if (!prov.complete()) {
+    Serial.println(F("No network credentials stored — opening setup portal."));
+    prov.runPortal(deviceUid, PORTAL_TIMEOUT_MS);
+  } else if (setupRequested()) {
+    prov.runPortal(deviceUid, PORTAL_TIMEOUT_MS);
+  }
+#endif
+
+  if (!buffer.begin()) {
+    Serial.println(F("FATAL: LittleFS would not mount. Detections cannot be stored."));
+    while (true) { digitalWrite(PIN_LED, !digitalRead(PIN_LED)); delay(150); }
+  }
+  Serial.printf("Buffer: %lu detection(s) carried over\n",
+                (unsigned long)buffer.pending());
+
+  // Bring up I2C explicitly. Imu::begin() also calls Wire.begin(), which is
+  // harmless to repeat; this stays so the bus is up before anything probes it.
+  Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(400000);
+
+  //OLED// if (oled.begin()) {
+  //OLED//   Serial.println(F("OLED found — status display active."));
+  //OLED// } else {
+  //OLED//   Serial.println(F("No OLED on the I2C bus — running headless (fine)."));
+  //OLED// }
+
+  if (!imu.begin()) {
+    Serial.println(F("FATAL: no MPU-6050. Run test/test_i2c_scan first."));
+    //OLED// oled.showMessage("NO IMU FOUND", "check wiring");
+    while (true) { digitalWrite(PIN_LED, !digitalRead(PIN_LED)); delay(400); }
+  }
+  Serial.printf("IMU ready. Baseline %.4f g, range +/-%dg (%.0f LSB/g)\n",
+                imu.baseline(), imu.rangeG(), imu.lsbPerG());
+  if (imu.rangeG() != 4) {
+    Serial.println(F("NOTE: chip ignored the +/-4g request. Using its actual"));
+    Serial.println(F("range instead — readings stay correct, but a very hard"));
+    Serial.println(F("impact may clip at +/-2g."));
+  }
+
+  gps.begin();
+  Serial.printf("GPS on UART2 at %d Hz. First outdoor fix takes 30-60s.\n",
+                GPS_UPDATE_HZ);
+  //OLED// oled.showMessage("Waiting for GPS", "go outside");
+
+  ble.begin(&buffer, deviceUid,
+            [](long epoch) { gps.setEpoch(epoch); },
+            []() { return readBatteryMv(); },
+            []() { return gps.hasFix(); },
+            []() { return imu.baseline(); });
+  console.begin(ble.server(), handleCommand);
+  // Only now that BOTH services exist is it safe to advertise.
+  ble.startAdvertising();
+  Serial.println(F("BLE advertising (PathWatch + Nordic UART console)."));
+
+#ifdef WIFI_UPLOAD_ENABLED
+  if (prov.complete()) {
+    uploader.begin(&buffer, prov.ssid().c_str(), prov.pass().c_str(),
+                   prov.ref().c_str(), prov.token().c_str());
+    uploader.deviceUid_ = deviceUid;
+    Serial.printf("WiFi upload enabled — network \"%s\" (from setup portal).\n",
+                  prov.ssid().c_str());
+#ifdef HAVE_SECRETS
+  } else {
+    uploader.begin(&buffer, WIFI_SSID, WIFI_PASSWORD, SUPABASE_REF, DEVICE_TOKEN);
+    uploader.deviceUid_ = deviceUid;
+    Serial.println(F("WiFi upload enabled — credentials from secrets.h."));
+#endif
+  }
+  if (!prov.complete()) {
+#ifndef HAVE_SECRETS
+    Serial.println(F("WiFi upload compiled in but NOT configured. Run 'w' to"));
+    Serial.println(F("open the setup portal. BLE sync is unaffected."));
+#endif
+  }
+#else
+  Serial.println(F("WiFi upload disabled (BLE only)."));
+#endif
+
+  detector.reset();
+  Serial.println(F("\nCommands:  c = calibrate  s = status  x = clear buffer  g = raw NMEA"));
+#ifdef WIFI_UPLOAD_ENABLED
+  Serial.println(F("           w = setup portal  f = forget network credentials"));
+#endif
+  Serial.println(F("Also available wirelessly: connect a BLE terminal app to"));
+  Serial.printf ("PathWatch-%s and use the Nordic UART service.\n\n",
+                 deviceUid.c_str());
+}
+
+void loop() {
+  // Commands arrive from USB serial or the BLE terminal; both land in the
+  // same handler so behaviour cannot drift between them.
+  if (Serial.available()) handleCommand(Serial.read());
+  console.service();   // commands queued by the BLE write callback
+  gps.poll();
+  ble.service();
+
+#ifdef WIFI_UPLOAD_ENABLED
+  // Only when the phone is not attached — a BLE sync mid-upload fights for
+  // the same radio and both get slower.
+  if (!ble.connected()) uploader.service();
+#endif
+
+  // -- sampling -------------------------------------------------------------
+  uint32_t now = micros();
+  if (now - lastSampleUs < SAMPLE_INTERVAL_US) return;
+  lastSampleUs = now;
+
+  float verticalG = imu.readVerticalG();
+
+  Detection d;
+  if (detector.feed(verticalG, gps.hasFix(), gps.lat(), gps.lon(),
+                    gps.speedKph(), gps.hdop(), gps.epoch(), d)) {
+    if (buffer.append(d)) {
+      detectionsThisSession++;
+      LOGF("[%s] %.3f g  %.6f,%.6f  %.0f km/h  conf %.2f  (buffered %lu)\n",
+           d.severity(), d.peakG, d.lat, d.lon, d.speedKph,
+           d.confidence(), (unsigned long)buffer.pending());
+      ble.refreshStatus();
+      // Live mode: notify the phone immediately. A no-op unless a phone is
+      // connected and has sent LIVE:1. The record is already in flash, so a
+      // dropped live packet costs nothing — the next SYNC offers it again and
+      // the server's dedupe key collapses the two into one row.
+      ble.pushLive(d);
+
+      // One blink per detection — on a moving bike the LED is often the only
+      // feedback you get. The OLED, if fitted, shows what was recorded.
+      digitalWrite(PIN_LED, HIGH); delay(40); digitalWrite(PIN_LED, LOW);
+      //OLED// oled.flashDetection(d);
+    } else {
+      Serial.println(F("Buffer FULL — sync to the phone to free space."));
+    }
+  }
+
+  // -- display --------------------------------------------------------------
+  //OLED// Rate-limits itself to 2 Hz internally; a full framebuffer push costs
+  //OLED// ~23 ms of sampling, so it must not be called per loop.
+  //OLED// oled.showStatus(deviceUid, gps.hasFix(), gps.satellites(), gps.hdop(),
+  //OLED//                 gps.speedKph(), buffer.pending(), readBatteryMv(),
+  //OLED//                 ble.connected());
+
+  // -- heartbeat ------------------------------------------------------------
+  if (millis() - lastReportMs > 10000) {
+    lastReportMs = millis();
+    if (!gps.hasFix()) {
+      LOGF("waiting for fix... sats %d  chars %lu  sentences %lu%s\n",
+                    gps.satellites(), gps.charsProcessed(), gps.sentences(),
+                    gps.charsProcessed() == 0
+                        ? "   <- NO DATA ON UART2: check TX/RX and baud"
+                        : "");
+    }
+  }
+}
+
+/// Raw NMEA sink for the 'g' command.
+static void emitRawNmea(const String &line) {
+  Serial.println(line);
+  console.print(line);
+}
+
+/// Commands, from USB serial or the BLE terminal.
+static void handleCommand(char c) {
+    if (c == 'g') {
+      gps.onRawLine = emitRawNmea;
+      gps.rawEcho = !gps.rawEcho;
+      LOGF("raw NMEA echo %s\n", gps.rawEcho ? "ON" : "OFF");
+      if (gps.rawEcho) {
+        LOGF("  In $GPRMC the 3rd field is the status: A = valid, V = void.\n");
+        LOGF("  In $GPGGA the 7th is fix quality: 0 = none, 1 = GPS.\n");
+      }
+    }
+#ifdef WIFI_UPLOAD_ENABLED
+    else if (c == 'w') {
+      LOGF("Opening setup portal. BLE will drop while the AP is up.\n");
+      prov.runPortal(deviceUid, PORTAL_TIMEOUT_MS);
+    }
+    else if (c == 'f') {
+      prov.clear();
+      LOGF("Stored network credentials erased. Run 'w' to set them again.\n");
+    }
+#endif
+    else if (c == 'c') runCalibration();
+    else if (c == 'x') { buffer.clear(); ble.refreshStatus(); LOGF("Buffer cleared.\n"); }
+    else if (c == 's') {
+      // "0 mV" reads as a dead battery. Say what is actually true.
+      const int mv = readBatteryMv();
+      char batt[20];
+      if (mv == 0) snprintf(batt, sizeof(batt), "no batt sense");
+      else         snprintf(batt, sizeof(batt), "%d mV", mv);
+
+      LOGF("\nUID %s | buffered %lu | fix %s | sats %d | hdop %.1f | %.1f km/h | %s\n",
+           deviceUid.c_str(), (unsigned long)buffer.pending(),
+           gps.hasFix() ? "yes" : "no", gps.satellites(), gps.hdop(),
+           gps.speedKph(), batt);
+      LOGF("raw fix flag %d  quality %d  parsed %lu  unparsed %lu\n",
+           gps.rawFixFlag() ? 1 : 0, gps.rawFixQuality(),
+           gps.sentences(), gps.badSentences());
+      LOGF("Skipped - no fix: %lu, too slow: %lu, poor hdop: %lu\n\n",
+           (unsigned long)detector.skippedNoFix(),
+           (unsigned long)detector.skippedSlow(),
+           (unsigned long)detector.skippedHdop());
+    }
+}

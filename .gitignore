@@ -1,0 +1,9 @@
+# Arduino build output
+build/
+*/build/
+
+# Real credentials. secrets_example.h is the template that IS tracked.
+main/secrets.h
+
+# Enclosure exports — regenerate from the .scad
+enclosure/*.stl

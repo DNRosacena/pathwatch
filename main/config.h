@@ -1,0 +1,137 @@
+#pragma once
+/*
+ * PathWatch firmware — build configuration.
+ *
+ * Anything you might reasonably want to change lives here. Credentials do not:
+ * they go in secrets.h, which is not committed.
+ */
+
+// ---------------------------------------------------------------- hardware --
+static const int PIN_SDA     = 21;   // MPU-6050
+static const int PIN_SCL     = 22;
+static const int PIN_GPS_RX  = 16;   // ESP32 receives; wire to the GPS TX pin
+static const int PIN_GPS_TX  = 17;
+static const int PIN_BATTERY = 34;   // input-only, behind a 2:1 divider
+
+/*
+ * Below this, treat the battery sense as NOT WIRED rather than flat.
+ *
+ * A single LiPo that genuinely read 500 mV would be destroyed, so any value
+ * this low means GPIO 34 is floating — i.e. the divider was never built and
+ * the unit is on USB. Reporting that as "0%" would be a lie the app then
+ * repeats to the user.
+ */
+static const int BATTERY_MIN_VALID_MV = 500;
+static const int PIN_LED     = 2;    // on-board LED on most WROOM-32 boards
+
+/*
+ * GPS fix rate, in Hz. 1 or 5 only.
+ *
+ * At 1 Hz and 60 km/h the module fixes every ~16.7 m, so a defect cannot be
+ * placed more precisely than that. At 5 Hz it is ~3.3 m, which is about the
+ * module's own ~3 m accuracy floor — past that, more samples buy nothing.
+ *
+ * Do NOT set 10: the MTK3339 cannot emit GGA that fast, and GGA is what
+ * carries HDOP. MAX_HDOP below would then be gating on a field that is no
+ * longer present. Verify on your own module with test/test_gps.ino ('0').
+ */
+static const int GPS_UPDATE_HZ = 5;
+
+// ------------------------------------------------------------------ sensing --
+// 200 Hz. A pothole impact is a few tens of milliseconds wide, so sampling
+// much slower risks stepping over the peak entirely.
+static const uint32_t SAMPLE_INTERVAL_US = 5000;
+
+// Window over which a peak is accumulated; reported as sample_window_ms.
+static const uint32_t DETECTION_WINDOW_MS = 200;
+
+// Ignore anything gentler than this — engine vibration and ordinary road
+// texture live below it.
+static const float NOISE_FLOOR_G = 0.35f;
+
+/*
+ * Reference severity bands, in g with gravity removed.
+ *
+ * These are a STARTING POINT, not a result. Real cut-offs depend on
+ * suspension, tyre pressure, mounting rigidity and speed — which is exactly
+ * what test_mpu6050.ino is for. Whatever you change them to, change them in
+ * all three places or the map will disagree with itself:
+ *
+ *   here
+ *   pathwatch/lib/data/enums.dart            AnomalySeverity.fromVerticalAccelG
+ *   pathwatch/supabase/functions/device-ingest/index.ts   severityFromG
+ */
+static const float G_MODERATE = 0.60f;
+static const float G_SEVERE   = 1.00f;
+static const float G_CRITICAL = 1.60f;
+
+/*
+ * Minimum gap between detections, in milliseconds.
+ *
+ * Load-bearing, not a comfort setting. The server's dedupe key is
+ * <device_uid>:<epoch_SECONDS>, so two detections inside the same second
+ * collapse into one row and the second is silently lost. Keeping this above
+ * 1000 ms guarantees every detection survives. It also debounces the front
+ * and rear wheel striking the same defect.
+ */
+static const uint32_t DETECTION_COOLDOWN_MS = 1200;
+
+// Below walking-ish pace a jolt is more likely a kerb, a gate, or the unit
+// being handled than a road defect.
+// For bench testing, set this to 0 so detections fire while stationary and the
+// chain (detect -> flash -> BLE -> map) can be proven without riding. Put it
+// back afterwards: at 0 the unit records every bump, knock and handling jolt
+// as a road defect, and the dedupe key cannot filter that out.
+static const float MIN_SPEED_KPH = 10.0f;
+
+// Horizontal dilution of precision. Above this the fix is too loose to pin a
+// defect to a lane, so the detection is not worth recording.
+static const float MAX_HDOP = 3.0f;
+
+// ------------------------------------------------------------------ storage --
+static const char *BUFFER_PATH = "/buffer.ndjson";
+
+// Roughly 150 bytes per line, so this is a few hundred KB — comfortable in a
+// 1.5 MB LittleFS partition and far more than one ride produces.
+static const uint32_t MAX_BUFFERED_DETECTIONS = 2000;
+
+// ---------------------------------------------------------------------- BLE --
+// MUST match lib/data/services/ble_sync_service.dart. The app filters scan
+// results on the service UUID, so a mismatch makes the unit invisible.
+#define SERVICE_UUID "7a1f0000-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
+#define CHAR_DATA    "7a1f0001-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
+#define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
+#define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
+
+static const char *FIRMWARE_VERSION = "0.1.0";
+
+// --------------------------------------------------------------- uploading --
+/*
+ * Direct WiFi upload. Comment this line out to run BLE-only, which needs no
+ * credentials and no token.
+ *
+ * It MUST be a #define, not a `static const bool`. main.ino gates the WiFi
+ * code with `#ifdef`, and the preprocessor cannot see C++ constants — an
+ * undefined identifier in `#if` silently evaluates to 0, so a const would
+ * leave the feature permanently off no matter what you set it to. That is the
+ * kind of bug you lose an evening to.
+ */
+// #define WIFI_UPLOAD_ENABLED   // uncomment once you have secrets.h and a device token
+static const int   UPLOAD_BATCH_MAX    = 100;   // server hard limit is 200
+
+/*
+ * SoftAP provisioning.
+ *
+ * The portal opens automatically when NVS holds no credentials, or on demand
+ * with the 'w' command over USB or BLE. It must time out: an unprovisioned
+ * unit is still fully functional over BLE, so blocking here forever would
+ * break the path that needs none of this.
+ */
+static const uint32_t PORTAL_TIMEOUT_MS = 300000;   // 5 minutes
+
+// The BOOT button. Pressed in the first few seconds AFTER power-up (not
+// during — GPIO0 low at reset means flash download mode) it reopens the
+// portal on an already-provisioned unit.
+static const int      PIN_SETUP            = 0;
+static const uint32_t SETUP_HOLD_WINDOW_MS = 3000;
+static const uint32_t UPLOAD_RETRY_MS  = 60000;
