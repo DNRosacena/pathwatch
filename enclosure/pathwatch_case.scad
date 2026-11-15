@@ -57,6 +57,21 @@ gps_open     = false;     // true = cut straight through, as originally asked.
                           // Only do this if the patch is potted or the unit
                           // never sees rain -- 1.2 mm of PLA costs ~0.1 dB.
 
+/* ---- Lid engraving -------------------------------------------------- */
+// Engraved 0.6 mm into the outer face, never into the window panel.
+credit_names = [
+    "J. F. Lordan",
+    "D. N. Rosaceña",
+    "Z. A. M. Balbin",
+    "A. Estrella",
+    "M. B. Torres",
+];
+credit_size   = 3.8;      // strokes stay printable at a 0.4 mm nozzle
+credit_lead   = 5.2;      // line spacing
+title_text    = "PathWatch";
+title_size    = 7;
+engrave_depth = 0.6;
+
 /* ---- Cable gland --------------------------------------------------- */
 gland_d      = 12;        // PG7 gland, or 7.5 for a bare grommet
 gland_z      = 12;        // centre height up the wall
@@ -79,8 +94,19 @@ lid_screw_d  = 3.2;       // M3 clearance through the lid
 ear_pilot_d  = 2.6;       // tapping size, blind in the base
 
 /* ---- Frame mounting ------------------------------------------------ */
-strap_w      = 26;        // zip-tie or velcro strap slot
-strap_t      = 4;
+// Belt loops. The slot runs VERTICALLY through the lug, so a strap passes up
+// through it, over the lid and down the other side -- clamping the box, the
+// lid and the frame together in one pass.
+//
+// It cannot run horizontally into the wall, which is what the first version
+// did. The lug sits flat against the shell, so a hole through its thickness
+// has nothing on the far side to emerge from: it is a blind pocket that looks
+// like a slot and holds nothing.
+strap_w      = 16;        // strap width (16 mm webbing or velcro)
+strap_slot   = 3.2;       // slot opening; 2.5 is ample for zip ties
+strap_t      = 8;         // lug thickness in X: the slot plus 2.4 each side
+strap_lug_y  = strap_w + 8;
+strap_lug_h  = 12;        // how far up the wall the lug reaches
 
 inner_w = pcb_w + 2*pcb_clear;
 inner_d = pcb_d + 2*pcb_clear;
@@ -92,6 +118,12 @@ outer_d = inner_d + 2*wall;
 // mounting holes. Caught here rather than discovered after a print.
 assert(boss_mode != "internal" || hole_inset >= 7.5,
        "boss_mode=\"internal\": move the PCB mounting holes to >= 7.5 mm from each corner.");
+
+/// Rounded slot, extruded along Z, centred on the origin in XY.
+module slot_z(w, l, h) {
+    hull() for (dy = [-(l-w)/2, (l-w)/2])
+        translate([0, dy, 0]) cylinder(d=w, h=h, $fn=24);
+}
 
 module rrect(w, d, h, r) {
     hull() for (x = [r, w-r], y = [r, d-r]) translate([x, y, 0]) cylinder(r=r, h=h);
@@ -131,8 +163,8 @@ module base() {
             // Strap slots, so the case clamps to the frame rather than
             // relying on adhesive that vibration will defeat.
             for (y = [outer_d*0.25, outer_d*0.75], sx = [-strap_t, outer_w])
-                translate([sx, y - strap_w/2, 0])
-                    cube([strap_t, strap_w, floor_t + 8]);
+                translate([sx, y - strap_lug_y/2, 0])
+                    cube([strap_t, strap_lug_y, strap_lug_h]);
         }
         // cavity
         translate([wall, wall, floor_t]) rrect(inner_w, inner_d, inner_h + 1, max(corner_r-wall, 0.1));
@@ -146,16 +178,18 @@ module base() {
         // cable gland
         translate([outer_w/2, -1, floor_t + gland_z])
             rotate([-90,0,0]) cylinder(d=gland_d, h=wall+2);
-        // strap slot through-holes
-        for (y = [outer_d*0.25, outer_d*0.75], sx = [-strap_t-1, outer_w-1])
-            translate([sx, y - strap_w/2 + 3, floor_t + 2])
-                cube([strap_t+2, strap_w - 6, 4]);
+        // Strap slots: straight down through the lug, open at both ends.
+        for (y = [outer_d*0.25, outer_d*0.75], sx = [-strap_t, outer_w])
+            translate([sx + strap_t/2, y, -1])
+                slot_z(strap_slot, strap_w, strap_lug_h + 2);
     }
     standoffs();
     fixings();
 }
 
 module lid() {
+    wx = wall + pcb_clear + gps_x - gps_win/2;   // window corner, lid coords
+    wy = wall + pcb_clear + gps_y - gps_win/2;
     difference() {
         union() {
             rrect(outer_w, outer_d, lid_t, corner_r);
@@ -176,6 +210,31 @@ module lid() {
                    wall + pcb_clear + gps_y - gps_win/2,
                    -lip_h - 1])
             cube([gps_win, gps_win, lip_h + 1 + lid_t - (gps_open ? 0 : gps_win_t)]);
+        // Window outline, engraved just OUTSIDE the panel's footprint. The
+        // panel is only gps_win_t thick; cutting 0.6 mm of lettering or
+        // border into it would leave half that over the antenna, which is
+        // both the weakest point of the lid and the one that must stay
+        // watertight. So the window is marked, never engraved.
+        translate([0, 0, lid_t - 0.6]) difference() {
+            translate([wx - 2.4, wy - 2.4, 0]) cube([gps_win + 4.8, gps_win + 4.8, 0.7]);
+            translate([wx - 1.2, wy - 1.2, -0.1]) cube([gps_win + 2.4, gps_win + 2.4, 0.9]);
+        }
+        // Team credits, down the left of the window. Right-aligned so the
+        // column has a straight edge against the window border.
+        translate([0, 0, lid_t - engrave_depth])
+            linear_extrude(engrave_depth + 0.1)
+                for (i = [0 : len(credit_names) - 1])
+                    translate([wx - 4.6,
+                               wy + gps_win/2 + ((len(credit_names) - 1) / 2 - i) * credit_lead])
+                        text(credit_names[i], size = credit_size,
+                             halign = "right", valign = "center");
+
+        // Project name, centred along the bottom edge.
+        translate([outer_w/2, 5, lid_t - engrave_depth])
+            linear_extrude(engrave_depth + 0.1)
+                text(title_text, size = title_size,
+                     halign = "center", valign = "baseline");
+
         // lid screws
         ears() translate([0, 0, -0.1]) cylinder(d=lid_screw_d, h=lid_t + 0.2);
         // Internal columns run the full height, so the tongue is relieved
@@ -184,8 +243,7 @@ module lid() {
             ears() translate([0, 0, -lip_h - 0.1])
                 cylinder(r=fix_r + 0.3, h=lip_h + 0.1);
         // Engraved, not raised: the outer face is the bed face when printing.
-        translate([wall + pcb_clear + gps_x,
-                   wall + pcb_clear + gps_y - gps_win/2 - 4, lid_t - 0.6])
+        translate([wx + gps_win/2, wy - 3.4, lid_t - 0.6])
             linear_extrude(0.7) text("GPS UP", size=4, halign="center", valign="top");
     }
 }
