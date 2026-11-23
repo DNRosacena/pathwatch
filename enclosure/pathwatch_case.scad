@@ -1,64 +1,159 @@
 /*
  * PathWatch enclosure — parametric, for 3D printing.
  *
- * Holds one etched PCB. Designed for a motorcycle, which drives nearly every
- * decision here:
+ * Built against the REAL board: asdw.kicad_pcb, 90.52 x 120.49 mm. Every
+ * hole position below is read out of that file rather than estimated. What
+ * is still an assumption is marked ASSUMED, so it is easy to find and fix.
  *
- *  - The GPS patch sits under a THINNED WINDOW, not an open hole. 2 mm of
- *    PLA/PETG is effectively transparent at 1.575 GHz, while an opening would
- *    let in rain and road spray. You lose nothing and keep the board dry.
- *
- *  - The IMU boss is solid and bolts straight through to the base. The
- *    accelerometer must be rigidly coupled to the frame or it measures the
- *    enclosure flexing instead of the road, and every severity reading
- *    becomes meaningless.
- *
- *  - The lid has a tongue-and-groove lip. Not waterproof, but it sheds
- *    driven rain far better than a flat butt joint.
- *
- * Render:   openscad -o case.stl -D part=\"base\" pathwatch_case.scad
- *           openscad -o lid.stl  -D part=\"lid\"  pathwatch_case.scad
- *
- * ALL dimensions below are assumptions until the PCB exists. Measure the
- * etched board and correct them before printing anything.
+ * Render:
+ *   openscad -o base.stl -D 'part="base"' pathwatch_case.scad
+ *   openscad -o lid.stl  -D 'part="lid"'  pathwatch_case.scad
  */
 
-part = "both";            // "base" | "lid" | "both"
+part = "both";            // "base" | "lid" | "both" | "none"
 $fn = 48;
 
-/* ---- PCB (MEASURE AND CORRECT) ------------------------------------- */
-pcb_w        = 80;        // X
-pcb_d        = 60;        // Y
-pcb_t        = 1.6;       // standard copper-clad thickness
-pcb_clear    = 0.6;       // slip fit around the board
-standoff_h   = 6;         // clearance beneath for solder joints
-standoff_d   = 6;
-screw_d      = 2.6;       // tapping size for M3 self-tappers
-hole_inset   = 4;         // mounting hole centres from the PCB corners
+/* ===== PCB — measured from asdw.kicad_pcb ============================ */
+pcb_w     = 90.52;        // Edge.Cuts rect, X
+pcb_d     = 120.49;       // Edge.Cuts rect, Y
+pcb_t     = 1.6;
+// The board no longer fits the cavity snugly: the lid screw columns stand
+// inside the corners, and they need room the PCB used to occupy. So the
+// cavity is deliberately oversized and the board is located by its four
+// screws rather than by the walls — which is the better way round anyway,
+// since it does not depend on print tolerance.
+//
+// 7.5 mm is the minimum that clears a 4 mm column: the column centre sits
+// 4.9 mm from the outer face, the board corner 9.9 mm, giving 7.07 mm centre
+// to corner against the 4.5 mm needed.
+pcb_margin = 7.5;
 
-/* ---- Tallest thing on the board ------------------------------------ */
-comp_h       = 22;        // ESP32 on headers is the usual worst case
+// Gap between the battery-bay divider and the board edge. Was zero: the
+// board sat flush against the divider. The real hand-cut board measures
+// 122 mm long against 120.49 in the file — the artwork (and so the holes)
+// is true to the file, but the outline was cut by hand around it, so the
+// extra length can be at either end. 3 mm absorbs it.
+pcb_gap = 3;
 
-/* ---- Shell --------------------------------------------------------- */
-wall         = 2.4;       // 3 perimeters at 0.4 mm nozzle
-floor_t      = 2.4;
-lid_t        = 2.4;
-corner_r     = 4;
-lip_h        = 3;         // tongue-and-groove depth
-lip_t        = 1.2;
+// Mounting holes H1-H4, board coords from the bottom-left corner, Y up.
+// Drilled 3.2 mm (M3 clearance), so the screw passes through the board and
+// taps into the post beneath it.
+pcb_holes  = [[4.50, 4.50], [4.50, 115.99], [86.02, 115.99], [86.02, 4.50]];
+standoff_d = 6;
+screw_d    = 2.6;         // tapping size for an M3 self-tapper
 
-/* ---- GPS window ---------------------------------------------------- */
-// Position is the patch CENTRE relative to the PCB's bottom-left corner.
-gps_x        = 56;
-gps_y        = 40;
-gps_win      = 24;        // square window, patch is ~15 mm plus margin
-gps_win_t    = 1.2;       // thinned roof: signal passes, water does not
-gps_open     = false;     // true = cut straight through, as originally asked.
-                          // Only do this if the patch is potted or the unit
-                          // never sees rain -- 1.2 mm of PLA costs ~0.1 dB.
+// ASSUMED: tallest component above the board. The buck is an LM2596 module
+// (the footprint on the board is LM2596, not XL4015): 43 x 21 x 14 mm per
+// its listing, so ~16 mm above the main board once mounted on its pins.
+// 22 keeps headroom over that and over an ESP32 devkit in female headers —
+// measure the assembled board before trimming it.
+comp_h = 22;
 
-/* ---- Lid engraving -------------------------------------------------- */
-// Engraved 0.6 mm into the outer face, never into the window panel.
+/* ===== Battery ======================================================= */
+// CONFIRMED: 2x AA-size 14500 holder, 7.4 V.
+//
+// The holder stands ON EDGE in a bay along the -Y wall, BESIDE the board
+// rather than beneath it. That is the whole point of this arrangement: on
+// edge the holder is 31.5 mm tall, which fits inside the internal height the
+// PCB stack already needs, so the battery costs no height at all. Lying flat
+// underneath, it cost 13 mm and the standoffs had to grow to 19 mm.
+//
+// It is reached by lifting the lid, so there is no hatch, no extra seam in
+// a wall, and the PCB is never disturbed to change cells.
+//
+// Dimensions are a typical side-by-side 2xAA holder — measure yours, they
+// vary by a few mm between makers.
+battery    = true;
+batt_l     = 57.0;        // holder long axis, runs along X
+batt_thick = 16.5;        // on edge, this is the bay's horizontal depth
+batt_tall  = 31.5;        // on edge, this is the vertical dimension
+batt_clear = 1.5;         // slack around the holder
+batt_rib   = 2.0;         // end ribs, so it cannot slide along the bay
+divider_t  = 2.4;         // wall between the bay and the board
+
+// Back to a plain solder-clearance standoff now that nothing lives under
+// the board.
+standoff_h = 6;
+
+/* ===== Lid openings — positions straight from the PCB file =========== */
+// The two big windows take a transparent sheet, so each gets a rebate: the
+// sheet drops into the recess and glues to the ledge instead of sitting
+// proud where it would catch and peel.
+window_rebate_d = 1.2;    // recess depth on the outer face
+window_ledge    = 2.0;    // ledge the sheet glues to
+sheet_fit       = 0.3;    // slack so the sheet actually drops in
+
+// D1, D2, D3 — 5 mm THT LEDs, standing, so they point at the lid.
+led_pos = [[86.17, 75.73], [86.18, 66.02], [86.32, 56.22]];
+led_d   = 5.4;            // clearance for a 5 mm dome
+
+// U3, the 0.96" OLED. Module is 26 x 26 with its 4-pin header on the LOWER
+// edge (pads at local y = -11.5), so the glass sits in the upper part. The
+// window covers that region and deliberately does not open over the header,
+// which would only let water in.
+oled_win_c = [23.50, 20.00];
+oled_win   = [24, 18];
+
+// U5, the Adafruit Ultimate GPS, rotated -90, so its 25.4 x 34.3 module
+// occupies 34.3 x 25.4 on the board.
+// ASSUMED: the footprint carries no marking for the ceramic patch, so the
+// window covers most of the module and the patch is clear wherever it sits.
+gps_win_c = [66.25, 26.11];
+gps_win   = [30, 21];
+
+/* ===== Shell ========================================================= */
+wall     = 2.4;           // 3 perimeters at a 0.4 mm nozzle
+floor_t  = 2.4;
+lid_t    = 2.4;
+corner_r = 4;
+lip_h    = 3;             // tongue-and-groove depth
+lip_t    = 1.2;
+
+/* ===== Power switch ================================================== */
+// KCD1-101 rocker, 19.0 x 13.0 mm panel cutout. On the TOP wall (-Y), at the
+// right-hand end, beyond the battery hatch. Its body protrudes ~20 mm inboard
+// into the bay, which is clear of the PCB (that starts 22.8 mm in).
+switch_cut = [13.0, 19.0];   // rotated 90 deg: tall, not wide
+switch_x   = 90;   // right-hand end of the TOP wall
+// Rotated upright the cutout is 19 mm tall, so it no longer fits between the
+// cavity floor (2.4) and the lid groove (32.4) at the old height — it would
+// have broken out through the floor. Centre 15 leaves ~3 mm top and bottom.
+switch_z   = 15;
+
+/* ===== Debug / power cable hole ====================================== */
+// On the SWITCH side of the case, at the middle of that wall.
+//
+// "Switch side" rather than left or right on purpose: this model's Y axis
+// runs opposite to the hand sketch, so the two disagree about which wall is
+// which. The switch sits at x = 90 against the x = outer_w wall, and that is
+// the wall this hole shares.
+//
+// The middle is the only place it can go: the two strap lugs occupy
+// y 26.3..50.3 and y 102.9..126.9, so a hole anywhere in those spans would
+// be drilled straight through a lug. That leaves y 50.3..102.9, and the
+// midpoint of the wall sits comfortably inside it.
+cable_d = 12;
+
+/* ===== Lid fixing ==================================================== */
+// Internal columns only. Nothing protrudes, the screws are fully enclosed,
+// and there are no ears to snag. Paid for with pcb_margin above.
+boss_r      = 4;
+boss_in     = wall + 4 - 1.5;   // column centre, from the outer face
+lid_screw_d = 3.2;              // M3 clearance through the lid
+boss_pilot_d = 2.6;             // tapping size, blind in the base
+
+/* ===== Frame mounting ================================================ */
+// Belt loops: the slot runs vertically through the lug so a strap passes up
+// through it, over the lid and down the other side. Cut horizontally it
+// would be a blind pocket — the lug sits flat against the shell, so there is
+// nothing on the far side to come out of.
+strap_w     = 16;
+strap_slot  = 3.2;
+strap_t     = 8;
+strap_lug_y = strap_w + 8;
+strap_lug_h = 12;
+
+/* ===== Lid engraving ================================================= */
 credit_names = [
     "J. F. Lordan",
     "D. N. Rosaceña",
@@ -66,58 +161,76 @@ credit_names = [
     "A. Estrella",
     "M. B. Torres",
 ];
-credit_size   = 3.8;      // strokes stay printable at a 0.4 mm nozzle
-credit_lead   = 5.2;      // line spacing
+credit_pos    = [10, 76];  // left-aligned block; the lower band is all window now
+credit_size   = 3.8;
+credit_lead   = 5.2;
 title_text    = "PathWatch";
 title_size    = 7;
 engrave_depth = 0.6;
 
-/* ---- Cable gland --------------------------------------------------- */
-gland_d      = 12;        // PG7 gland, or 7.5 for a bare grommet
-gland_z      = 12;        // centre height up the wall
+/* ===== Derived ======================================================= */
+bay_d   = battery ? batt_thick + batt_clear : 0;   // bay depth in Y
+bay_gap = battery ? bay_d + divider_t : 0;         // bay plus its divider
 
-/* ---- Lid fixing ----------------------------------------------------- */
-// Friction alone will not hold a lid shut on a motorcycle, so it screws down.
-// Where those screw columns live depends on whether the PCB leaves room:
-//
-//   "ears"     columns bolted onto the OUTSIDE corners. Costs 10 mm of width
-//              and 10 mm of depth, but the board stays a plain rectangle.
-//   "internal" columns INSIDE the corners, fully enclosed. Needs a ~6 x 6 mm
-//              notch filed out of each PCB corner -- free if you are etching
-//              the board yourself, impossible once it is etched.
-boss_mode    = "ears";    // "ears" | "internal"
-ear_r        = 5;
-ear_off      = 1;         // ear centre, outside the corner
-boss_r       = 4;         // internal column radius
-boss_in      = wall + 4 - 1.5;  // internal column centre, from the outer face
-lid_screw_d  = 3.2;       // M3 clearance through the lid
-ear_pilot_d  = 2.6;       // tapping size, blind in the base
-
-/* ---- Frame mounting ------------------------------------------------ */
-// Belt loops. The slot runs VERTICALLY through the lug, so a strap passes up
-// through it, over the lid and down the other side -- clamping the box, the
-// lid and the frame together in one pass.
-//
-// It cannot run horizontally into the wall, which is what the first version
-// did. The lug sits flat against the shell, so a hole through its thickness
-// has nothing on the far side to emerge from: it is a blind pocket that looks
-// like a slot and holds nothing.
-strap_w      = 16;        // strap width (16 mm webbing or velcro)
-strap_slot   = 3.2;       // slot opening; 2.5 is ample for zip ties
-strap_t      = 8;         // lug thickness in X: the slot plus 2.4 each side
-strap_lug_y  = strap_w + 8;
-strap_lug_h  = 12;        // how far up the wall the lug reaches
-
-inner_w = pcb_w + 2*pcb_clear;
-inner_d = pcb_d + 2*pcb_clear;
-inner_h = standoff_h + pcb_t + comp_h;
+inner_w = pcb_w + 2*pcb_margin;
+// The bay takes the place of the board's -Y margin rather than adding to it,
+// so the two -Y screw columns stand in the bay's corners, clear of the
+// holder, and the case grows only by what the battery actually occupies.
+inner_d = bay_gap + pcb_gap + pcb_d + pcb_margin;
+// Tall enough for the PCB stack or for the holder on edge, whichever wins.
+inner_h = max(standoff_h + pcb_t + comp_h, battery ? batt_tall + 1.5 : 0);
 outer_w = inner_w + 2*wall;
 outer_d = inner_d + 2*wall;
+cable_y = outer_d/2;
+cable_z = floor_t + 10;
 
-// In "internal" mode the screw columns land on top of the PCB's own corner
-// mounting holes. Caught here rather than discovered after a print.
-assert(boss_mode != "internal" || hole_inset >= 7.5,
-       "boss_mode=\"internal\": move the PCB mounting holes to >= 7.5 mm from each corner.");
+// Deliberately off-centre: the switch needs the right-hand end of this wall,
+// so the bay, its hatch and the hatch's two screw posts all shift left.
+bay_cx  = 40;
+bay_y0  = wall;
+// Divider spans the holder plus its two end ribs, leaving a gap at each end
+// for the battery leads to pass into the main cavity.
+bay_div_l = batt_l + batt_clear + 2*batt_rib;
+// Grommet slot through the divider for the holder's own leads. Rounded, not
+// square: a sharp corner is where insulation chafes through on a vehicle
+// that vibrates for hours.
+wire_slot_w = 12;
+wire_slot_h = 8;
+// Right-hand end of the divider: the leads come out nearest the switch, so
+// battery, switch and cable entry share one corner instead of running the
+// length of the bay.
+wire_slot_x = bay_cx + bay_div_l/2 - 12;
+wire_slot_z = floor_t + 7;
+
+/* ---- Battery hatch, TOP wall (-Y) ------------------------------------
+ * The holder stays put; this exposes the face its cells clip into, so you
+ * pop the cells out rather than withdraw the holder.
+ *
+ * That is what makes the hatch possible at all. The lid groove starts at
+ * z = 32.4, so an opening in this wall can only be ~28 mm tall — less than
+ * the 31.5 mm holder. A 14500 cell is 14 mm across and lifts straight out.
+ */
+hatch_open    = [58, 28];      // z runs from the floor up to 30.4
+hatch_cover   = [72, 34];
+hatch_t       = 2.4;
+hatch_plug_t  = 1.5;           // spigot nesting in the opening
+hatch_screw_dx = 33;           // posts just outside the opening
+hatch_screw_d = 3.4;
+hatch_pilot_d = 2.6;
+
+// Board coords -> case inner coords. Asymmetric in Y now: the battery bay
+// sits between the -Y wall and the board.
+function b2c(p) = [wall + pcb_margin + p[0], wall + bay_gap + pcb_gap + p[1]];
+
+/* ===== Primitives ==================================================== */
+module rrect(w, d, h, r) {
+    hull() for (x = [r, w-r], y = [r, d-r]) translate([x, y, 0]) cylinder(r=r, h=h);
+}
+
+/// Rounded rectangle centred on the origin.
+module rrect_c(w, d, h, r) {
+    translate([-w/2, -d/2, 0]) rrect(w, d, h, r);
+}
 
 /// Rounded slot, extruded along Z, centred on the origin in XY.
 module slot_z(w, l, h) {
@@ -125,49 +238,97 @@ module slot_z(w, l, h) {
         translate([0, dy, 0]) cylinder(d=w, h=h, $fn=24);
 }
 
-module rrect(w, d, h, r) {
-    hull() for (x = [r, w-r], y = [r, d-r]) translate([x, y, 0]) cylinder(r=r, h=h);
+/// The four lid-screw positions.
+module bosses() {
+    for (x = [boss_in, outer_w - boss_in], y = [boss_in, outer_d - boss_in])
+        translate([x, y, 0]) children();
 }
 
-fix_r = (boss_mode == "internal") ? boss_r : ear_r;
-
-// The four lid-screw positions, wherever they happen to live.
-module ears() {
-    xs = (boss_mode == "internal") ? [boss_in, outer_w - boss_in]
-                                   : [-ear_off, outer_w + ear_off];
-    ys = (boss_mode == "internal") ? [boss_in, outer_d - boss_in]
-                                   : [-ear_off, outer_d + ear_off];
-    for (x = xs, y = ys) translate([x, y, 0]) children();
-}
-
-// Added after the shell is cut, so the lid groove does not slice through them.
+/// Added after the shell is cut, so the lid groove does not slice through.
 module fixings() {
-    ears() difference() {
-        cylinder(r=fix_r, h=floor_t + inner_h);
-        translate([0, 0, floor_t + inner_h - 11]) cylinder(d=ear_pilot_d, h=11.1);
+    bosses() difference() {
+        cylinder(r=boss_r, h=floor_t + inner_h);
+        translate([0, 0, floor_t + inner_h - 11]) cylinder(d=boss_pilot_d, h=11.1);
+    }
+}
+
+/// Screw posts for the battery hatch cover. Pushed right up against the TOP
+/// wall so the screw engages immediately instead of crossing a gap.
+module hatch_posts() {
+    if (battery)
+        for (sx = [-1, 1])
+            translate([bay_cx + sx*hatch_screw_dx, wall + 4, floor_t])
+                difference() {
+                    cylinder(r = 4, h = hatch_open[1]);
+                    translate([0, -5.1, hatch_open[1]/2]) rotate([-90, 0, 0])
+                        cylinder(d = hatch_pilot_d, h = 10);
+                }
+}
+
+/// The removable battery cover, lying in the XZ plane against the TOP wall.
+module hatch() {
+    zc = floor_t + hatch_open[1]/2;
+    difference() {
+        union() {
+            translate([bay_cx, 0, zc]) rotate([90, 0, 0])
+                rrect_c(hatch_cover[0], hatch_cover[1], hatch_t, 3);
+            translate([bay_cx, hatch_t, zc]) rotate([90, 0, 0])
+                rrect_c(hatch_open[0] - 0.5, hatch_open[1] - 0.5, hatch_plug_t, 2);
+        }
+        for (sx = [-1, 1])
+            translate([bay_cx + sx*hatch_screw_dx, hatch_t + 1, zc]) rotate([90, 0, 0])
+                cylinder(d = hatch_screw_d, h = hatch_t + hatch_plug_t + 3);
     }
 }
 
 module standoffs() {
-    for (x = [hole_inset, pcb_w-hole_inset], y = [hole_inset, pcb_d-hole_inset])
-        translate([wall+pcb_clear+x, wall+pcb_clear+y, floor_t]) difference() {
+    for (h = pcb_holes) {
+        c = b2c(h);
+        translate([c[0], c[1], floor_t]) difference() {
             cylinder(d=standoff_d, h=standoff_h);
-            translate([0,0,-0.1]) cylinder(d=screw_d, h=standoff_h+0.2);
+            translate([0, 0, -0.1]) cylinder(d=screw_d, h=standoff_h + 0.2);
         }
+    }
 }
 
+/// The battery bay: a divider wall plus two end ribs. The -Y wall and the
+/// divider hold the holder front and back; the ribs stop it sliding along
+/// the bay. Open at the top, so it lifts straight out.
+///
+/// The divider spans ONLY the holder, not the full width. The gaps it leaves
+/// at each end are the route for the battery leads — run wall to wall, it
+/// sealed the cells into a box with no way out for their own wires.
+module battery_bay() {
+    if (battery) difference() {
+        union() {
+            translate([bay_cx - bay_div_l/2, wall + bay_d, floor_t])
+                cube([bay_div_l, divider_t, inner_h - 0.4]);
+            for (sx = [-1, 1])
+                translate([bay_cx + sx*(batt_l + batt_clear + batt_rib)/2 - batt_rib/2,
+                           bay_y0, floor_t])
+                    cube([batt_rib, bay_d, batt_tall]);
+        }
+        // lead pass-through
+        translate([wire_slot_x, wall + bay_d - 1, wire_slot_z])
+            hull() for (dx = [-(wire_slot_w - wire_slot_h)/2,
+                               (wire_slot_w - wire_slot_h)/2])
+                translate([dx, 0, 0]) rotate([-90, 0, 0])
+                    cylinder(d = wire_slot_h, h = divider_t + 2, $fn = 24);
+    }
+}
+
+/* ===== Base ========================================================== */
 module base() {
     difference() {
         union() {
             rrect(outer_w, outer_d, floor_t + inner_h, corner_r);
-            // Strap slots, so the case clamps to the frame rather than
-            // relying on adhesive that vibration will defeat.
             for (y = [outer_d*0.25, outer_d*0.75], sx = [-strap_t, outer_w])
                 translate([sx, y - strap_lug_y/2, 0])
                     cube([strap_t, strap_lug_y, strap_lug_h]);
         }
         // cavity
-        translate([wall, wall, floor_t]) rrect(inner_w, inner_d, inner_h + 1, max(corner_r-wall, 0.1));
+        translate([wall, wall, floor_t])
+            rrect(inner_w, inner_d, inner_h + 1, max(corner_r - wall, 0.1));
         // groove for the lid tongue
         translate([wall - lip_t/2, wall - lip_t/2, floor_t + inner_h - lip_h])
             difference() {
@@ -175,79 +336,87 @@ module base() {
                 translate([lip_t, lip_t, -0.5])
                     rrect(inner_w - lip_t, inner_d - lip_t, lip_h + 2, corner_r);
             }
-        // cable gland
-        translate([outer_w/2, -1, floor_t + gland_z])
-            rotate([-90,0,0]) cylinder(d=gland_d, h=wall+2);
-        // Strap slots: straight down through the lug, open at both ends.
+        // BOTTOM wall (+Y): no holes at all.
+        // Battery hatch, TOP wall (-Y). Sill flush with the cavity floor;
+        // the top stops short of the lid groove at z = 32.4.
+        translate([bay_cx, -1, floor_t + hatch_open[1]/2]) rotate([-90, 0, 0])
+            rrect_c(hatch_open[0], hatch_open[1], wall + 2, 2);
+        // rocker switch, TOP wall (-Y), right-hand end
+        translate([switch_x - switch_cut[0]/2, -1, switch_z - switch_cut[1]/2])
+            cube([switch_cut[0], wall + 2, switch_cut[1]]);
+        // cable hole, switch-side wall, mid-way between the strap lugs
+        translate([outer_w - wall - 1, cable_y, cable_z]) rotate([0, 90, 0])
+            cylinder(d = cable_d, h = wall + 2);
+        // strap slots, straight down through the lug, open at both ends
         for (y = [outer_d*0.25, outer_d*0.75], sx = [-strap_t, outer_w])
             translate([sx + strap_t/2, y, -1])
                 slot_z(strap_slot, strap_w, strap_lug_h + 2);
     }
     standoffs();
     fixings();
+    battery_bay();
+    hatch_posts();
 }
 
-module lid() {
-    wx = wall + pcb_clear + gps_x - gps_win/2;   // window corner, lid coords
-    wy = wall + pcb_clear + gps_y - gps_win/2;
-    difference() {
-        union() {
-            rrect(outer_w, outer_d, lid_t, corner_r);
-            if (boss_mode == "ears") ears() cylinder(r=ear_r, h=lid_t);
-            // tongue
-            translate([wall, wall, -lip_h])
-                difference() {
-                    rrect(inner_w, inner_d, lip_h, max(corner_r-wall, 0.1));
-                    translate([lip_t, lip_t, -0.5])
-                        rrect(inner_w - 2*lip_t, inner_d - 2*lip_t, lip_h+1, max(corner_r-wall-lip_t, 0.1));
-                }
-        }
-        // GPS window: a thinned panel, NOT a hole.
-        // Pocketed from UNDERNEATH: the outer face stays unbroken, so there
-        // is no square tray on top of the lid for rain to sit in. Print the
-        // lid outer-face-down and this cavity opens upward -- no bridging.
-        translate([wall + pcb_clear + gps_x - gps_win/2,
-                   wall + pcb_clear + gps_y - gps_win/2,
-                   -lip_h - 1])
-            cube([gps_win, gps_win, lip_h + 1 + lid_t - (gps_open ? 0 : gps_win_t)]);
-        // Window outline, engraved just OUTSIDE the panel's footprint. The
-        // panel is only gps_win_t thick; cutting 0.6 mm of lettering or
-        // border into it would leave half that over the antenna, which is
-        // both the weakest point of the lid and the one that must stay
-        // watertight. So the window is marked, never engraved.
-        translate([0, 0, lid_t - 0.6]) difference() {
-            translate([wx - 2.4, wy - 2.4, 0]) cube([gps_win + 4.8, gps_win + 4.8, 0.7]);
-            translate([wx - 1.2, wy - 1.2, -0.1]) cube([gps_win + 2.4, gps_win + 2.4, 0.9]);
-        }
-        // Team credits, down the left of the window. Right-aligned so the
-        // column has a straight edge against the window border.
-        translate([0, 0, lid_t - engrave_depth])
-            linear_extrude(engrave_depth + 0.1)
-                for (i = [0 : len(credit_names) - 1])
-                    translate([wx - 4.6,
-                               wy + gps_win/2 + ((len(credit_names) - 1) / 2 - i) * credit_lead])
-                        text(credit_names[i], size = credit_size,
-                             halign = "right", valign = "center");
-
-        // Project name, centred along the bottom edge.
-        translate([outer_w/2, 5, lid_t - engrave_depth])
-            linear_extrude(engrave_depth + 0.1)
-                text(title_text, size = title_size,
-                     halign = "center", valign = "baseline");
-
-        // lid screws
-        ears() translate([0, 0, -0.1]) cylinder(d=lid_screw_d, h=lid_t + 0.2);
-        // Internal columns run the full height, so the tongue is relieved
-        // around them rather than crashing into them.
-        if (boss_mode == "internal")
-            ears() translate([0, 0, -lip_h - 0.1])
-                cylinder(r=fix_r + 0.3, h=lip_h + 0.1);
-        // Engraved, not raised: the outer face is the bed face when printing.
-        translate([wx + gps_win/2, wy - 3.4, lid_t - 0.6])
-            linear_extrude(0.7) text("GPS UP", size=4, halign="center", valign="top");
+/* ===== Lid =========================================================== */
+/// A through opening plus a rebate on the OUTER face for the clear sheet.
+module window(centre, size) {
+    c = b2c(centre);
+    translate([c[0], c[1], 0]) {
+        translate([0, 0, (lid_t - lip_h - 2)/2])
+            cube([size[0], size[1], lip_h + lid_t + 2], center = true);
+        translate([0, 0, lid_t - window_rebate_d/2 + 0.01])
+            cube([size[0] + 2*window_ledge + sheet_fit,
+                  size[1] + 2*window_ledge + sheet_fit,
+                  window_rebate_d + 0.02], center = true);
     }
 }
 
-if (part == "base") base();
-else if (part == "lid") translate([0,0,lid_t]) rotate([180,0,0]) lid();
-else { base(); translate([0, outer_d + 10, 0]) lid(); }
+module lid() {
+    difference() {
+        union() {
+            rrect(outer_w, outer_d, lid_t, corner_r);
+            translate([wall, wall, -lip_h])
+                difference() {
+                    rrect(inner_w, inner_d, lip_h, max(corner_r - wall, 0.1));
+                    translate([lip_t, lip_t, -0.5])
+                        rrect(inner_w - 2*lip_t, inner_d - 2*lip_t, lip_h + 1,
+                              max(corner_r - wall - lip_t, 0.1));
+                }
+        }
+        window(gps_win_c,  gps_win);
+        window(oled_win_c, oled_win);
+
+        for (p = led_pos) {
+            c = b2c(p);
+            translate([c[0], c[1], -lip_h - 1])
+                cylinder(d=led_d, h=lip_h + lid_t + 2);
+        }
+
+        bosses() translate([0, 0, -0.1]) cylinder(d=lid_screw_d, h=lid_t + 0.2);
+
+        // The columns run full height, so the tongue is relieved around them
+        // rather than crashing into them.
+        bosses() translate([0, 0, -lip_h - 0.1])
+            cylinder(r=boss_r + 0.3, h=lip_h + 0.1);
+
+        // Engraving on the outer face. Printed outer-face-down, so this is
+        // the bed face and the lettering comes out crisp, not bridged.
+        translate([0, 0, lid_t - engrave_depth])
+            linear_extrude(engrave_depth + 0.1)
+                for (i = [0 : len(credit_names) - 1])
+                    translate([credit_pos[0],
+                               credit_pos[1] + ((len(credit_names)-1)/2 - i) * credit_lead])
+                        text(credit_names[i], size = credit_size,
+                             halign = "left", valign = "center");
+        translate([outer_w/2, outer_d - title_size - 6, lid_t - engrave_depth])
+            linear_extrude(engrave_depth + 0.1)
+                text(title_text, size = title_size,
+                     halign = "center", valign = "baseline");
+    }
+}
+
+if      (part == "hatch") hatch();
+else if (part == "base")  base();
+else if (part == "lid")   translate([0, 0, lid_t]) rotate([180, 0, 0]) lid();
+else if (part == "both")  { base(); translate([0, outer_d + 10, 0]) lid(); }
