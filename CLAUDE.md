@@ -1,0 +1,177 @@
+# PathWatch firmware — context for Claude Code
+
+Read this before changing anything. It is the story of what this repo is,
+how it is built and shipped, and the rules that keep it working.
+
+## What PathWatch is
+
+BSECE coursework (group of five). A unit bolted to a vehicle detects road
+anomalies (potholes, bumps), stamps each with GPS position and time, stores
+it in flash, and hands it to a phone over BLE. The phone app (Flutter,
+**separate repo, not here**) uploads to Supabase and draws a map.
+
+```
+MPU-6050 (200 Hz) ─┐
+                   ├─> ESP32: peak detector ─> LittleFS buffer ─> BLE ─> phone app ─> Supabase ─> map
+Adafruit GPS (5 Hz)┘          (gates: fix, speed, HDOP, cooldown)      (ACK frees records)
+```
+
+The app, the Supabase schema/edge functions, and `docs/device-protocol.md`
+live in the app repo. You cannot see them. Anything that crosses the wire
+(BLE UUIDs, JSON field names, severity cut-offs) must stay compatible with
+them, so **do not rename or reshape wire formats** unless the user says the
+app side is being changed too.
+
+## Who you are working with, and where
+
+The user is at an event for two days with **no laptop**: a phone/tablet, the
+hardware on a breadboard, and this cloud session. That shapes everything:
+
+- You cannot see the board. The user pastes what the BLE terminal shows.
+- You cannot flash it. Your output is a **push**; GitHub Actions builds it;
+  the user downloads `main.ino.bin` and installs it over WiFi.
+- Keep replies short and lead with the result. Phone screens are small.
+- A broken build costs the user a round trip they may not be able to fix.
+  Make small, careful changes and say exactly what to test afterwards.
+
+## The ship loop (how a change reaches the board)
+
+1. You edit, commit, push (any branch is fine).
+2. `.github/workflows/firmware.yml` compiles `main/` with arduino-cli and
+   replaces the **`firmware-latest`** release with the new `main.ino.bin`.
+   Title shows `Firmware <version> (<branch> @ <sha>)`. Takes ~2–4 min.
+   Release page: https://github.com/DNRosacena/pathwatch/releases/tag/firmware-latest
+3. User sends `u` in the BLE terminal (or presses EN, then BOOT within 3 s),
+   joins WiFi `PathWatch-<last 6 of UID>` (password = full UID, e.g.
+   `PW-A4121C077000`), opens `http://192.168.4.1/`, uploads `main.ino.bin`.
+4. Unit verifies, reboots, user sends `s` to confirm the new build time.
+
+After pushing, check the run with `gh run list` / `gh run view` if `gh` is
+available, and tell the user when the release is ready. If the build fails,
+fix it before telling them anything else.
+
+### Rules for every change
+
+- **Bump `FIRMWARE_VERSION`** in `main/config.h` (0.2.0 → 0.2.1 …) so the
+  user can tell builds apart.
+- **Always the `min_spiffs` partition scheme.** FQBN:
+  `esp32:esp32:esp32:PartitionScheme=min_spiffs`. The default scheme's 1.3 MB
+  app slot cannot hold BLE + WiFi; Huge APP has no OTA slot. The build is
+  ~1.82 MB of 1.97 MB (92%) — **watch flash size**. Do not add libraries
+  casually; anything big (e.g. classic Bluetooth, TLS) will not fit.
+- **Never break the update path.** `main/ota_update.h`, the `u` command, the
+  BOOT window early in `setup()`, and `fatal()` keeping BLE alive are the
+  user's only way back from a bad build. Any build that removes or breaks
+  them strands the unit until they are home with a laptop.
+- Pinned toolchain: ESP32 core **3.3.12**, U8g2 **2.36.19**, Adafruit GPS
+  Library **1.9.0**. Do not upgrade during the event.
+- `main/secrets.h` is gitignored and must never be committed.
+- Do not touch `enclosure/` (OpenSCAD case, finished and verified) unless
+  asked.
+
+## Hardware (breadboard, since the PCB is being redone)
+
+| Part | ESP32 pins / notes |
+|---|---|
+| MPU-6050 | SDA **21**, SCL **22**, 3.3 V, **AD0 → GND** (addr 0x68; clones report WHO_AM_I 0x70/0x72) |
+| OLED 0.96" SSD1306 128×64 | same I2C bus, 0x3C/0x3D. U8g2 `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`. Module pin order is VCC-GND |
+| Adafruit Ultimate GPS (MTK3339) | GPS TX → **16**, GPS RX ← **17**, **VIN on 3.3 V** (VIN takes 3–5 V; its 3V3 pin is an output) |
+| LEDs | red **25**, yellow **26**, green **27**, active high |
+| Buzzer | **14**, held LOW, never driven (no transistor on the board yet) |
+| Battery sense | GPIO **34**, NOT wired yet → firmware reports "no batt sense" |
+| BOOT button | GPIO 0 — update mode if pressed within 3 s **after** power-up |
+
+Power on the real unit: 2× 14500 Li-ion in series → switch → LM2596 buck set
+to 5.0 V → ESP32 VIN. On the bench it is just USB.
+
+## Firmware map (`main/`)
+
+| File | Role |
+|---|---|
+| `main.ino` | setup/loop, status LEDs, command handler, `fatal()`, `startBle()` |
+| `config.h` | **every tunable lives here**: pins, thresholds, UUIDs, version |
+| `imu.h` | MPU-6050 over raw I2C (no library, deliberately): 200 Hz, DLPF 44 Hz, ±4 g. Vertical g = \|accel\| − calibrated baseline, so mounting orientation calibrates out. Baseline in NVS |
+| `gps_unit.h` | Adafruit GPS: 5 Hz RMC+GGA (GGA carries HDOP; MTK can't do GGA at 10 Hz). Also owns wall-clock time — no RTC, so time comes from the fix or the phone's `TIME:` |
+| `detection.h` | `Detection` + `Detector`. 200 ms windows, peak > 0.35 g noise floor, then gates. Severity: ≥0.60 moderate, ≥1.00 severe, ≥1.60 critical. Heuristic confidence |
+| `buffer_store.h` | LittleFS NDJSON at `/buffer.ndjson`, cap **300** (128 KB FS). Records freed only on ACK; rewrite-and-rename on drop |
+| `ble_link.h` | Data service the app uses. Streams buffer as chunked NDJSON, `{"end":true,"count":N}`, frees on `ACK:N`. Live push when app sends `LIVE:1` |
+| `ble_console.h` | Nordic UART terminal (for "Serial Bluetooth Terminal"). `LOGF()` writes to USB serial **and** BLE |
+| `display.h` | OLED status page, 2 Hz cap (a full redraw costs ~23 ms of sampling) |
+| `ota_update.h` | WiFi update page (SoftAP + captive DNS + `Update`). Refuses merged/bootloader/partition images |
+| `provisioning.h`, `uploader.h` | Direct WiFi→Supabase upload. **Compiled out** (`WIFI_UPLOAD_ENABLED` commented in config.h). BLE-only build is what runs |
+
+`test/` holds standalone diagnostic sketches (i2c scan, mpu6050, gps, oled,
+ble, battery). They do **not** contain the update page — never tell the user
+to OTA one of them, it would strand the unit.
+
+### Detection gates, in order (and the counters `s` prints)
+
+1. peak ≥ `NOISE_FLOOR_G` (0.35 g)
+2. ≥ `DETECTION_COOLDOWN_MS` (1200) since last — **load-bearing**: server
+   dedupe key is `<uid>:<epoch_seconds>`; two in one second lose one
+3. GPS fix and epoch ≠ 0 → else "Skipped - no fix"
+4. speed ≥ `activeMinSpeedKph` → else "too slow"
+5. HDOP ≤ 3.0 → else "poor hdop"
+
+`MIN_SPEED_KPH` is 10 in source and must stay 10. Bench testing uses the
+runtime **`b`** command, which sets `activeMinSpeedKph` to 0 until toggled
+back or power-cycled (deliberately never saved). Never "fix" a bench problem
+by lowering `MIN_SPEED_KPH` in source.
+
+### Wire formats (must match the app)
+
+- Service `7a1f0000-5b1e-4c6a-9b2e-0c1a2b3c4d5e`; chars DATA `…0001`
+  (notify), CONTROL `…0002` (write: `SYNC`, `ACK:<n>`, `CLEAR`,
+  `TIME:<epoch>`, `LIVE:0|1`), STATUS `…0003` (read JSON:
+  `uid, fw, pending, [battery_mv], calib_g, gps_fix`).
+- Detection line: `{"t","lat","lon","g","kph","conf","severity","hdop","sample_window_ms"}`;
+  live pushes add `"live":true`.
+- Severity cut-offs are duplicated in the app (`AnomalySeverity`) and the
+  Supabase `device-ingest` function. Change all three or none.
+- Device name `PathWatch-<UID>`; UID is `PW-` + 12 hex from the chip MAC.
+
+## Console commands (USB serial or BLE terminal, single letters)
+
+| Key | Does |
+|---|---|
+| `s` | status: version + build time, UID, buffered, fix/sats/HDOP/speed, battery, skip counters |
+| `c` | calibrate (unit flat and still, 3 s), saved to NVS |
+| `b` | bench mode toggle (speed gate off), OLED shows `BENCH` |
+| `x` | clear buffer |
+| `g` | raw NMEA echo toggle |
+| `u` | firmware update mode |
+| `w`, `f` | setup portal / forget WiFi — WiFi-upload builds only |
+
+In a **fault** (no IMU, LittleFS won't mount) the unit does not trap
+silently: BLE still comes up, the fault repeats every 5 s, and only `s` and
+`u` work. Red LED blinks (400 ms = IMU, 150 ms = storage).
+
+LEDs in normal running: all three on 0.3 s at boot (lamp test); green =
+GPS fix; yellow = phone connected; red 80 ms flash = detection recorded;
+yellow fast blink = update mode.
+
+## The event's goal: prove it performs as designed
+
+Bench sequence the user is following:
+
+1. Power on → lamp test; OLED shows UID. Fault? → `s` explains it.
+2. BLE terminal → `s` (version 0.2.x, buffered 0).
+3. Near a window/outside → green LED, `s` shows `fix yes` (first fix 30–60 s).
+4. `c` with the unit still.
+5. `b` → bench mode.
+6. Firm tap → red flash, `buffered` rises.
+7. Disconnect terminal (**one BLE connection at a time**), sync from the
+   PathWatch app → yellow LED, buffer drains, points appear on the map.
+8. Power-cycle → `s` no longer says BENCH MODE.
+
+When something fails, diagnose from what the user pastes. Common causes:
+no fix indoors (most "nothing records" reports), loose I2C jumpers (fault
+mode), OLED VCC/GND swapped, GPS TX/RX crossed (`g` shows nothing),
+terminal still connected so the app cannot see the unit.
+
+## Known history worth knowing
+
+- The etched PCB had errors (D21 to the IMU's XDA, OLED VCC on ground,
+  GPS VIN fed from the 3.3 V rail); a new board is being made. Treat
+  hardware weirdness as wiring first.
+- Changing partition scheme reformats the buffer; only possible over USB.
