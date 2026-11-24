@@ -39,7 +39,7 @@ pathwatch/
 | GPS TX | GPIO 16 | GPS transmits → ESP32 receives |
 | GPS RX | GPIO 17 | only needed to send config sentences |
 | GPS PPS | GPIO 18 | optional, best time reference available |
-| OLED VCC | 3V3 | optional 128x64 SSD1306 |
+| OLED VCC | 3V3 | optional 0.96" 128x64 SSD1306 — check its pin order: modules ship as both VCC-GND and GND-VCC |
 | OLED GND | GND | |
 | OLED SCL | GPIO 22 | shares the bus with the MPU-6050 |
 | OLED SDA | GPIO 21 | |
@@ -76,12 +76,12 @@ Module*. Two libraries from Library Manager:
 
 - **Adafruit GPS Library** (Adafruit) — `test_gps` and `main`. It will offer
   to pull in Adafruit BusIO; accept.
-- **Adafruit SSD1306** and **Adafruit GFX Library** — only if you fit the
-  OLED. The firmware detects its absence at runtime and runs headless, but
-  both libraries must be installed for `main` to compile either way.
-- **U8g2** (olikraus) — needed only by `test_oled_identify`, not by the
-  firmware. It supports SSD1306 and SH1106 behind one interface, which is why
-  it can try every candidate without reflashing.
+- **U8g2** (olikraus) — the OLED driver for `main`, `test_oled` and
+  `test_oled_identify`. Required for `main` to compile even with no display
+  fitted; the firmware detects the panel's absence at runtime and runs
+  headless. The panel uses `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`: the
+  Adafruit SSD1306 library rendered speckle and would not refresh on it, so
+  the Adafruit SSD1306 and GFX libraries are no longer used.
 
 Everything else ships with the ESP32 core. TinyGPSPlus is no longer used.
 
@@ -109,8 +109,9 @@ detection algorithm when the real fault is a loose SDA wire wastes an evening.
    renders a readable band at the top — it is almost certainly not broken.**
    That is what a controller or geometry mismatch looks like. Run
    `test_oled_identify`, which cycles through the four likely combinations and
-   shows a numbered test card on each; exactly one will render cleanly. The
-   usual culprits:
+   shows a numbered test card on each; exactly one will render cleanly. (For
+   this project's 0.96" module the answer was SSD1306 128x64 NONAME, already
+   set in `main`.) The usual culprits:
 
    | Symptom | Likely cause |
    |---|---|
@@ -150,6 +151,8 @@ Flash, open Serial at 115200, then:
 | `c` | Calibrate — hold the unit still for 3 s. Saved to flash. |
 | `s` | Status: buffer depth, fix, satellites, HDOP, speed, battery |
 | `x` | Clear the buffer |
+| `b` | Bench mode: speed gate off, so detections record while stationary. Toggle; never saved, a power cycle restores the road gate. OLED shows `BENCH`. |
+| `u` | Firmware update over WiFi (see below) |
 
 ### What the OLED shows
 
@@ -167,15 +170,43 @@ every loop, and it is worth leaving alone.
 
 Calibrate once per vehicle. The baseline is stored in NVS and survives reboots.
 
+### Firmware updates without a laptop
+
+Build with the **Minimal SPIFFS (1.9MB APP with OTA / 190KB SPIFFS)**
+partition scheme — always, from now on:
+
+```bash
+arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs main
+```
+
+The default 1.3 MB slot cannot hold BLE plus the WiFi stack the update page
+needs. The first flash with this scheme must be over USB (OTA cannot change
+the partition table) and reformats the detection buffer, so sync first.
+
+Then, from any phone or tablet:
+
+1. Enter update mode: send `u` from the BLE terminal (or USB), **or** press
+   **BOOT** within 3 s of power-up. BOOT is the recovery path — it runs before
+   the IMU/GPS init, so a build that hangs later in `setup()` can still be
+   replaced. Yellow LED blinks fast while in update mode.
+2. Join WiFi `PathWatch-<last 6 of UID>`, password = the full UID.
+3. Open `http://192.168.4.1/`, pick **`main.ino.bin`** (not the `merged`,
+   `bootloader` or `partitions` file — those are refused), upload.
+4. The unit verifies the image, reboots into it, and `s` (or the boot banner)
+   shows the new version and build time. A failed or interrupted upload changes nothing.
+
+Bump `FIRMWARE_VERSION` in `config.h` on every OTA build. Only upload builds of
+`main/` — a sketch without `ota_update.h` cannot be replaced over the air.
+
 ### Turning on WiFi upload
 
 Off by default, because it needs credentials and BLE does not.
 
 1. Uncomment `#define WIFI_UPLOAD_ENABLED` in `config.h`.
-2. **Tools → Partition Scheme → Huge APP (3MB No OTA)**. Not optional:
-   linking WiFi adds ~585 KB (lwIP, the WiFi driver, mbedTLS) and the default
-   1.3 MB app partition cannot hold it. Changing the scheme rewrites the
-   flash layout and **wipes NVS**, so re-run `c` to recalibrate afterwards.
+2. Keep the **Minimal SPIFFS** scheme (see above). The WiFi upload build
+   measured 1,924,035 bytes, which still fits its 1,966,080-byte slot, but
+   only just. **Huge APP** has more room but no OTA, so updates would need USB
+   again.
 3. In the app: **Device → Issue WiFi ingest token**. Shown **once** — the
    database stores only its SHA-256.
 4. Power the unit and press **BOOT** within 3 seconds, or send `w` from any
@@ -202,7 +233,8 @@ Approximate cost, measured not guessed:
 
 | Build | Flash |
 |---|---|
-| BLE only (default partition) | 1,204,683 (91%) |
+| BLE only (default partition) | 1,204,683 (91%) — no longer fits with OTA |
+| BLE + OTA update page (Minimal SPIFFS) | 1,815,119 (92%) |
 | WiFi upload + setup portal (Huge APP) | 1,924,035 (61%) |
 
 The portal itself is ~35 KB of that. Almost all the rest is the WiFi stack,

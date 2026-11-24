@@ -1,0 +1,74 @@
+# Builds the firmware in the cloud so it can be changed without a laptop.
+#
+# Every push that touches main/ compiles it and publishes main.ino.bin to the
+# "firmware-latest" release. On a phone or tablet: open the repo's Releases,
+# download main.ino.bin, then upload it through the unit's update page
+# (send `u` over BLE, or press BOOT within 3 s of power-up). See README.
+#
+# Versions are pinned to what the bench laptop builds with, so a cloud build
+# behaves the same as a local one.
+name: firmware
+
+on:
+  push:
+    paths: ["main/**", ".github/workflows/firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write          # to replace the firmware-latest release
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ESP32_CORE: "3.3.12"
+  FQBN: esp32:esp32:esp32:PartitionScheme=min_spiffs
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache the ESP32 core and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ env.ESP32_CORE }}-u8g2-2.36.19-gps-1.9.0
+
+      - name: Install core and libraries
+        run: |
+          arduino-cli config init --overwrite \
+            --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@${ESP32_CORE}
+          arduino-cli lib install "U8g2@2.36.19" "Adafruit GPS Library@1.9.0"
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --warnings default \
+            --output-dir out main 2>&1 | tee build.log
+          grep -E "Sketch uses" build.log >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ github.sha }}
+          path: out/main.ino.bin
+
+      - name: Publish to the firmware-latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oP 'FIRMWARE_VERSION = "\K[^"]+' main/config.h)
+          gh release delete firmware-latest --yes --cleanup-tag || true
+          gh release create firmware-latest out/main.ino.bin \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Firmware $VERSION (${GITHUB_SHA::7})" \
+            --notes "Built $(date -u '+%Y-%m-%d %H:%M UTC') from ${GITHUB_SHA::7}: $(git log -1 --pretty=%s).
+          Upload **main.ino.bin** through the unit's update page."

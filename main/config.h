@@ -24,6 +24,17 @@ static const int PIN_BATTERY = 34;   // input-only, behind a 2:1 divider
 static const int BATTERY_MIN_VALID_MV = 500;
 static const int PIN_LED     = 2;    // on-board LED on most WROOM-32 boards
 
+// Status LEDs on the PCB, visible through the lid. Active high, 220 ohm each.
+static const int PIN_LED_RED    = 25;  // flash = detection recorded; blink = fault
+static const int PIN_LED_YELLOW = 26;  // solid = phone connected over BLE
+static const int PIN_LED_GREEN  = 27;  // solid = GPS fix
+
+// Buzzer on the PCB. It is wired straight to the pin with no transistor, so
+// it is held LOW and never driven until its type is known: a passive
+// (magnetic) buzzer has a ~16-40 ohm coil and would pull far more current
+// than a GPIO can safely source.
+static const int PIN_BUZZER     = 14;
+
 /*
  * GPS fix rate, in Hz. 1 or 5 only.
  *
@@ -78,11 +89,16 @@ static const uint32_t DETECTION_COOLDOWN_MS = 1200;
 
 // Below walking-ish pace a jolt is more likely a kerb, a gate, or the unit
 // being handled than a road defect.
-// For bench testing, set this to 0 so detections fire while stationary and the
-// chain (detect -> flash -> BLE -> map) can be proven without riding. Put it
-// back afterwards: at 0 the unit records every bump, knock and handling jolt
-// as a road defect, and the dedupe key cannot filter that out.
 static const float MIN_SPEED_KPH = 10.0f;
+
+// The gate actually in force. Starts at MIN_SPEED_KPH on every boot; the 'b'
+// command (USB or BLE) drops it to 0 so detections fire while stationary, to
+// prove the chain (detect -> flash -> BLE -> map) on a bench.
+//
+// Deliberately NOT saved to NVS: at 0 the unit records every bump, knock and
+// handling jolt as a road defect, so bench mode must never survive into a
+// ride. A power cycle always puts the road value back.
+inline float activeMinSpeedKph = MIN_SPEED_KPH;
 
 // Horizontal dilution of precision. Above this the fix is too loose to pin a
 // defect to a lane, so the detection is not worth recording.
@@ -91,9 +107,12 @@ static const float MAX_HDOP = 3.0f;
 // ------------------------------------------------------------------ storage --
 static const char *BUFFER_PATH = "/buffer.ndjson";
 
-// Roughly 150 bytes per line, so this is a few hundred KB — comfortable in a
-// 1.5 MB LittleFS partition and far more than one ride produces.
-static const uint32_t MAX_BUFFERED_DETECTIONS = 2000;
+// Roughly 150 bytes per line. The build uses the "Minimal SPIFFS" partition
+// scheme (needed so BLE + WiFi update mode fit in an OTA app slot), which
+// leaves only 128 KB of LittleFS. 300 lines is ~45 KB, and dropFirst()'s
+// rewrite-and-rename needs up to twice that free. Still several rides between
+// syncs.
+static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 
 // ---------------------------------------------------------------------- BLE --
 // MUST match lib/data/services/ble_sync_service.dart. The app filters scan
@@ -103,7 +122,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 2000;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.1.0";
+static const char *FIRMWARE_VERSION = "0.2.0";   // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*
@@ -131,7 +150,11 @@ static const uint32_t PORTAL_TIMEOUT_MS = 300000;   // 5 minutes
 
 // The BOOT button. Pressed in the first few seconds AFTER power-up (not
 // during — GPIO0 low at reset means flash download mode) it reopens the
-// portal on an already-provisioned unit.
+// setup portal on a WiFi build, or the firmware update page on a BLE-only
+// build (see ota_update.h).
 static const int      PIN_SETUP            = 0;
 static const uint32_t SETUP_HOLD_WINDOW_MS = 3000;
+
+// Firmware update mode gives up after this long with no browser activity.
+static const uint32_t UPDATE_IDLE_TIMEOUT_MS = 600000;   // 10 minutes
 static const uint32_t UPLOAD_RETRY_MS  = 60000;

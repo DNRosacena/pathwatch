@@ -23,27 +23,14 @@
  * Mount RIGIDLY to the vehicle frame. Anything compliant — a seat, a bag, a
  * phone cradle — filters out the exact transient you are trying to measure.
  *
- * ── OLED: CURRENTLY DISABLED ────────────────────────────────────────────
- *   Every display call is commented out with a //OLED// marker, and
- *   display.h has been MOVED OUT of this folder to ../disabled/display.h.
- *
- *   The move is not tidiness: Arduino's library resolver scans every file in
- *   the sketch folder for #include directives, so leaving display.h here
- *   would still have demanded the Adafruit SSD1306 and GFX libraries even
- *   though nothing includes it. Out of the folder, they are not needed.
- *
- *   Disabled because the panel showed speckle and would not refresh, which
- *   is a controller/geometry mismatch rather than a dead screen — see
- *   test/test_oled_identify.
- *
- *   To re-enable, once the right driver is known:
- *     mv ../disabled/display.h .
- *     sed -i 's|//OLED// ||; s|//OLED//||' main.ino
- *   then correct the panel type in display.h, which hard-codes
- *   Adafruit_SSD1306{128, 64, ...} and is very likely wrong for your panel.
+ * ── OLED ────────────────────────────────────────────────────────────────
+ *   Optional 0.96" SSD1306 status display, driven through U8g2
+ *   (U8G2_SSD1306_128X64_NONAME_F_HW_I2C). Detected at runtime: with no
+ *   panel on the bus the firmware runs headless, unchanged. See display.h.
  *
  * ── Libraries ───────────────────────────────────────────────────────────
  *   Adafruit GPS Library          — Library Manager
+ *   U8g2 (olikraus)               — Library Manager, for the OLED
  *   everything else ships with the ESP32 Arduino core
  *
  * ── Before first run ────────────────────────────────────────────────────
@@ -59,7 +46,8 @@
 #include "buffer_store.h"
 #include "ble_link.h"
 #include "ble_console.h"
-//OLED// #include "display.h"
+#include "display.h"
+#include "ota_update.h"
 
 #ifdef WIFI_UPLOAD_ENABLED
 // secrets.h is now a FALLBACK, not a requirement: credentials normally come
@@ -77,14 +65,16 @@ Provisioning prov;
 
 Imu         imu;
 GpsUnit     gps;
-//OLED// Display     oled;
+Display     oled;
 Detector    detector;
 BufferStore buffer;
 BleLink     ble;
 BleConsole  console;
+OtaPortal   ota;
 
 String deviceUid;
 uint32_t lastSampleUs = 0;
+uint32_t redUntilMs = 0;     // non-blocking end of the red detection flash
 uint32_t lastReportMs = 0;
 uint32_t detectionsThisSession = 0;
 
@@ -112,14 +102,14 @@ static int readBatteryMv() {
 
 static void runCalibration() {
   LOGF("\nHold the unit STILL for 3 seconds...\n");
-  //OLED// oled.showMessage("Calibrating...", "hold still");
+  oled.showMessage("Calibrating...", "hold still");
   digitalWrite(PIN_LED, HIGH);
   bool ok = imu.calibrate(3000);
   digitalWrite(PIN_LED, LOW);
 
   if (ok) {
     LOGF("Calibrated. Baseline %.4f g (saved to flash)\n\n", imu.baseline());
-    //OLED// oled.showMessage("Calibrated", "ready");
+    oled.showMessage("Calibrated", "ready");
   } else {
     // Report the measurement, not a list of guesses. "Moving, or
     // misconfigured" named two causes and distinguished neither.
@@ -130,7 +120,7 @@ static void runCalibration() {
     Serial.printf("  ACCEL_CONFIG reads 0x%02X (expected 0x08 for +/-4g)\n",
                   imu.accelConfig());
     Serial.println(F("  Keeping the previous baseline.\n"));
-    //OLED// oled.showMessage("Calibration FAILED", "unit was moving?");
+    oled.showMessage("Calibration FAILED", "unit was moving?");
   }
   ble.refreshStatus();
 }
@@ -138,7 +128,14 @@ static void runCalibration() {
 /// One place both the USB console and the BLE terminal land.
 static void handleCommand(char c);
 
-#ifdef WIFI_UPLOAD_ENABLED
+/// Fatal-fault indicator: red LED (and the on-board one) blinking forever.
+static void faultBlink(uint32_t ms) {
+  const bool on = !digitalRead(PIN_LED_RED);
+  digitalWrite(PIN_LED, on);
+  digitalWrite(PIN_LED_RED, on);
+  delay(ms);
+}
+
 /*
  * True if the BOOT button is pressed in the first few seconds after power-up.
  *
@@ -153,7 +150,7 @@ static bool setupRequested() {
     if (digitalRead(PIN_SETUP) == LOW) {
       delay(50);                                   // debounce
       if (digitalRead(PIN_SETUP) == LOW) {
-        Serial.println(F("BOOT pressed — opening setup portal."));
+        Serial.println(F("BOOT pressed."));
         return true;
       }
     }
@@ -163,11 +160,32 @@ static bool setupRequested() {
   digitalWrite(PIN_LED, LOW);
   return false;
 }
-#endif
+
+/// Firmware update mode. Blocks; reboots on success, returns on timeout.
+static void enterUpdateMode() {
+  oled.showMessage("UPDATE MODE", ("WiFi PathWatch-" +
+                   deviceUid.substring(deviceUid.length() - 6)).c_str());
+  ota.run(deviceUid, FIRMWARE_VERSION, UPDATE_IDLE_TIMEOUT_MS);
+}
 
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_LED, OUTPUT);
+
+  // Lamp test: all three status LEDs on for 0.3 s, so a dead or reversed LED
+  // is obvious the moment the unit powers up.
+  for (int p : {PIN_LED_RED, PIN_LED_YELLOW, PIN_LED_GREEN}) {
+    pinMode(p, OUTPUT);
+    digitalWrite(p, HIGH);
+  }
+  delay(300);
+  for (int p : {PIN_LED_RED, PIN_LED_YELLOW, PIN_LED_GREEN}) digitalWrite(p, LOW);
+
+  // Buzzer held LOW rather than left floating. GPIO14 puts out PWM while the
+  // chip boots, so a single chirp at power-on is the ESP32, not this code.
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, LOW);
+
   analogReadResolution(12);
   analogSetPinAttenuation(PIN_BATTERY, ADC_11db);
   while (!Serial && millis() < 3000) {}
@@ -175,7 +193,7 @@ void setup() {
   deviceUid = chipUid();
   Serial.println();
   Serial.println(F("=========================================="));
-  Serial.printf ("  PathWatch %s\n", FIRMWARE_VERSION);
+  Serial.printf ("  PathWatch %s (built %s %s)\n", FIRMWARE_VERSION, __DATE__, __TIME__);
   Serial.printf ("  Device UID: %s\n", deviceUid.c_str());
   Serial.println(F("=========================================="));
 
@@ -189,11 +207,17 @@ void setup() {
   } else if (setupRequested()) {
     prov.runPortal(deviceUid, PORTAL_TIMEOUT_MS);
   }
+#else
+  // Recovery path for over-the-air updates. Deliberately this early: it runs
+  // before the IMU and GPS init, so a build that hangs or crashes later in
+  // setup() can still be replaced from a tablet with no USB.
+  Serial.println(F("Press BOOT now for firmware update mode..."));
+  if (setupRequested()) enterUpdateMode();
 #endif
 
   if (!buffer.begin()) {
     Serial.println(F("FATAL: LittleFS would not mount. Detections cannot be stored."));
-    while (true) { digitalWrite(PIN_LED, !digitalRead(PIN_LED)); delay(150); }
+    while (true) faultBlink(150);
   }
   Serial.printf("Buffer: %lu detection(s) carried over\n",
                 (unsigned long)buffer.pending());
@@ -203,16 +227,16 @@ void setup() {
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(400000);
 
-  //OLED// if (oled.begin()) {
-  //OLED//   Serial.println(F("OLED found — status display active."));
-  //OLED// } else {
-  //OLED//   Serial.println(F("No OLED on the I2C bus — running headless (fine)."));
-  //OLED// }
+  if (oled.begin()) {
+    Serial.println(F("OLED found — status display active."));
+  } else {
+    Serial.println(F("No OLED on the I2C bus — running headless (fine)."));
+  }
 
   if (!imu.begin()) {
     Serial.println(F("FATAL: no MPU-6050. Run test/test_i2c_scan first."));
-    //OLED// oled.showMessage("NO IMU FOUND", "check wiring");
-    while (true) { digitalWrite(PIN_LED, !digitalRead(PIN_LED)); delay(400); }
+    oled.showMessage("NO IMU FOUND", "check wiring");
+    while (true) faultBlink(400);
   }
   Serial.printf("IMU ready. Baseline %.4f g, range +/-%dg (%.0f LSB/g)\n",
                 imu.baseline(), imu.rangeG(), imu.lsbPerG());
@@ -225,7 +249,7 @@ void setup() {
   gps.begin();
   Serial.printf("GPS on UART2 at %d Hz. First outdoor fix takes 30-60s.\n",
                 GPS_UPDATE_HZ);
-  //OLED// oled.showMessage("Waiting for GPS", "go outside");
+  oled.showMessage("Waiting for GPS", "go outside");
 
   ble.begin(&buffer, deviceUid,
             [](long epoch) { gps.setEpoch(epoch); },
@@ -263,6 +287,7 @@ void setup() {
 
   detector.reset();
   Serial.println(F("\nCommands:  c = calibrate  s = status  x = clear buffer  g = raw NMEA"));
+  Serial.println(F("           u = firmware update over WiFi  b = bench mode (speed gate off)"));
 #ifdef WIFI_UPLOAD_ENABLED
   Serial.println(F("           w = setup portal  f = forget network credentials"));
 #endif
@@ -278,6 +303,15 @@ void loop() {
   console.service();   // commands queued by the BLE write callback
   gps.poll();
   ble.service();
+
+  // -- status LEDs ----------------------------------------------------------
+  digitalWrite(PIN_LED_GREEN,  gps.hasFix());
+  digitalWrite(PIN_LED_YELLOW, ble.connected());
+  if (redUntilMs && (int32_t)(millis() - redUntilMs) >= 0) {
+    digitalWrite(PIN_LED_RED, LOW);
+    digitalWrite(PIN_LED, LOW);
+    redUntilMs = 0;
+  }
 
 #ifdef WIFI_UPLOAD_ENABLED
   // Only when the phone is not attached — a BLE sync mid-upload fights for
@@ -309,19 +343,23 @@ void loop() {
 
       // One blink per detection — on a moving bike the LED is often the only
       // feedback you get. The OLED, if fitted, shows what was recorded.
-      digitalWrite(PIN_LED, HIGH); delay(40); digitalWrite(PIN_LED, LOW);
-      //OLED// oled.flashDetection(d);
+      // Non-blocking: the old delay(40) stalled the 200 Hz sampler for 8
+      // samples after every detection.
+      digitalWrite(PIN_LED, HIGH);
+      digitalWrite(PIN_LED_RED, HIGH);
+      redUntilMs = millis() + 80;
+      oled.flashDetection(d);
     } else {
       Serial.println(F("Buffer FULL — sync to the phone to free space."));
     }
   }
 
   // -- display --------------------------------------------------------------
-  //OLED// Rate-limits itself to 2 Hz internally; a full framebuffer push costs
-  //OLED// ~23 ms of sampling, so it must not be called per loop.
-  //OLED// oled.showStatus(deviceUid, gps.hasFix(), gps.satellites(), gps.hdop(),
-  //OLED//                 gps.speedKph(), buffer.pending(), readBatteryMv(),
-  //OLED//                 ble.connected());
+  // Rate-limits itself to 2 Hz internally; a full framebuffer push costs
+  // ~23 ms of sampling, so it must not be called per loop.
+  oled.showStatus(deviceUid, gps.hasFix(), gps.satellites(), gps.hdop(),
+                  gps.speedKph(), buffer.pending(), readBatteryMv(),
+                  ble.connected());
 
   // -- heartbeat ------------------------------------------------------------
   if (millis() - lastReportMs > 10000) {
@@ -363,6 +401,19 @@ static void handleCommand(char c) {
       LOGF("Stored network credentials erased. Run 'w' to set them again.\n");
     }
 #endif
+    else if (c == 'u') {
+      LOGF("Entering firmware update mode. BLE will drop; reconnect after.\n");
+      delay(200);                     // let the BLE notification go out first
+      enterUpdateMode();
+    }
+    else if (c == 'b') {
+      activeMinSpeedKph = (activeMinSpeedKph > 0) ? 0.0f : MIN_SPEED_KPH;
+      if (activeMinSpeedKph <= 0)
+        LOGF("BENCH MODE: speed gate OFF, detections record while stationary.\n"
+             "  Never ride like this. Send b again, or power-cycle, to restore.\n");
+      else
+        LOGF("Road mode: speed gate back to %.0f km/h.\n", activeMinSpeedKph);
+    }
     else if (c == 'c') runCalibration();
     else if (c == 'x') { buffer.clear(); ble.refreshStatus(); LOGF("Buffer cleared.\n"); }
     else if (c == 's') {
@@ -372,7 +423,9 @@ static void handleCommand(char c) {
       if (mv == 0) snprintf(batt, sizeof(batt), "no batt sense");
       else         snprintf(batt, sizeof(batt), "%d mV", mv);
 
-      LOGF("\nUID %s | buffered %lu | fix %s | sats %d | hdop %.1f | %.1f km/h | %s\n",
+      LOGF("\nPathWatch %s (built %s %s)\n", FIRMWARE_VERSION, __DATE__, __TIME__);
+      if (activeMinSpeedKph <= 0) LOGF("BENCH MODE (speed gate off)\n");
+      LOGF("UID %s | buffered %lu | fix %s | sats %d | hdop %.1f | %.1f km/h | %s\n",
            deviceUid.c_str(), (unsigned long)buffer.pending(),
            gps.hasFix() ? "yes" : "no", gps.satellites(), gps.hdop(),
            gps.speedKph(), batt);

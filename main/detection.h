@@ -83,7 +83,7 @@ class Detector {
     // reportable. Counted separately so the serial log can explain itself.
     if (!hasFix)                   { skippedNoFix_++;  return false; }
     if (epoch == 0)                { skippedNoFix_++;  return false; }
-    if (speedKph < MIN_SPEED_KPH)  { skippedSlow_++;   return false; }
+    if (speedKph < activeMinSpeedKph)  { skippedSlow_++;   return false; }
     if (hdop > MAX_HDOP)           { skippedHdop_++;   return false; }
 
     out.epoch    = epoch;

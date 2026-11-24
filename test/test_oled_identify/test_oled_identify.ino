@@ -1,6 +1,12 @@
 /*
  * PathWatch — OLED identification
  *
+ * RESOLVED for the 0.96" module in this project: the panel that showed
+ * speckle under the Adafruit library is an SSD1306 128x64, and it renders
+ * cleanly with U8G2_SSD1306_128X64_NONAME_F_HW_I2C — now used by main/ and
+ * test_oled. Keep this sketch for the next module you buy: sellers routinely
+ * ship SH1106s and 128x32 panels under the same "SSD1306" listing.
+ *
  * Run this when test_oled shows speckled "dead" pixels, fails to refresh, or
  * only renders a readable band at the top. Those are not symptoms of a broken
  * panel — they are what a CONTROLLER or GEOMETRY mismatch looks like.
