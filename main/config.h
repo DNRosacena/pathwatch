@@ -122,7 +122,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.2.0";   // bump on every OTA build
+static const char *FIRMWARE_VERSION = "0.2.1";   // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*

@@ -15,7 +15,7 @@
  * why DETECTION_COOLDOWN_MS must stay above one second.
  *
  * ── Wiring (ESP32-WROOM-32) ─────────────────────────────────────────────
- *   MPU-6050   VCC->3V3  GND->GND  SCL->22  SDA->21  AD0->GND
+ *   MPU-6050   VCC->3V3  GND->GND  SCL->22  SDA->21  (AD0 either way: 0x68 or 0x69)
  *   GPS        VIN->3V3  GND->GND  TX->16   RX->17
  *   Battery    LiPo+ ──[100k]──┬──[100k]── GND, junction -> GPIO 34
  *   LED        on-board GPIO 2
@@ -276,8 +276,9 @@ void setup() {
   }
 
   if (!imu.begin()) {
-    fatal("no MPU-6050 - check SDA 21, SCL 22, AD0, power", "NO IMU FOUND", 400);
+    fatal("no MPU-6050 - check SDA 21, SCL 22, power", "NO IMU FOUND", 400);
   }
+  Serial.printf("IMU at 0x%02X. ", imu.address());
   Serial.printf("IMU ready. Baseline %.4f g, range +/-%dg (%.0f LSB/g)\n",
                 imu.baseline(), imu.rangeG(), imu.lsbPerG());
   if (imu.rangeG() != 4) {

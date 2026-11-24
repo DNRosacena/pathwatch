@@ -16,6 +16,19 @@ class Imu {
     Wire.begin(PIN_SDA, PIN_SCL);
     Wire.setClock(400000);
 
+    /*
+     * Find the chip at either address. AD0 low = 0x68, high = 0x69. The PCB
+     * leaves AD0 unconnected; GY-521 modules pull it low on-board (so 0x68),
+     * but a bare chip or another breakout may float it high. Probing both
+     * means the board does not have to get this right.
+     */
+    addr_ = 0;
+    for (uint8_t a : {(uint8_t)0x68, (uint8_t)0x69}) {
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() == 0) { addr_ = a; break; }
+    }
+    if (addr_ == 0) return false;
+
     uint8_t who = readReg(0x75);
     // Genuine parts report 0x68; common clones report 0x70 or 0x72.
     if (who == 0xFF || who == 0x00) return false;
@@ -50,12 +63,14 @@ class Imu {
     return true;
   }
 
+  uint8_t address() const { return addr_; }
+
   /// Vertical acceleration in g with gravity removed, or NAN on a bus error.
   float readVerticalG() {
-    Wire.beginTransmission(0x68);
+    Wire.beginTransmission(addr_);
     Wire.write(0x3B);
     if (Wire.endTransmission(false) != 0) return NAN;
-    if (Wire.requestFrom(0x68, 6) != 6) return NAN;
+    if (Wire.requestFrom(addr_, 6) != 6) return NAN;
 
   /*
    * Read 6 bytes into a buffer BEFORE combining them.
@@ -87,9 +102,9 @@ class Imu {
     uint32_t until = millis() + durationMs;
 
     while (millis() < until) {
-      Wire.beginTransmission(0x68);
+      Wire.beginTransmission(addr_);
       Wire.write(0x3B);
-      if (Wire.endTransmission(false) == 0 && Wire.requestFrom(0x68, 6) == 6) {
+      if (Wire.endTransmission(false) == 0 && Wire.requestFrom(addr_, 6) == 6) {
         uint8_t b[6];
         for (int i = 0; i < 6; i++) b[i] = Wire.read();
         int16_t rx = (int16_t)((b[0] << 8) | b[1]);
@@ -153,6 +168,7 @@ class Imu {
   const char *lastError_ = nullptr;
   float lastMeasured_ = 0.0f;
   int   lastSamples_ = 0;
+  uint8_t addr_ = 0x68;   // set by begin(): 0x68 or 0x69
 
   void loadCalibration() {
     Preferences p;
@@ -162,17 +178,17 @@ class Imu {
   }
 
   void writeReg(uint8_t reg, uint8_t value) {
-    Wire.beginTransmission(0x68);
+    Wire.beginTransmission(addr_);
     Wire.write(reg);
     Wire.write(value);
     Wire.endTransmission();
   }
 
   uint8_t readReg(uint8_t reg) {
-    Wire.beginTransmission(0x68);
+    Wire.beginTransmission(addr_);
     Wire.write(reg);
     Wire.endTransmission(false);
-    Wire.requestFrom(0x68, 1);
+    Wire.requestFrom(addr_, 1);
     return Wire.available() ? Wire.read() : 0xFF;
   }
 };

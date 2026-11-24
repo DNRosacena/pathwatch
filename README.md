@@ -33,7 +33,7 @@ pathwatch/
 | MPU-6050 GND | GND | common with GPS and battery negative |
 | MPU-6050 SCL | GPIO 22 | default `Wire` SCL |
 | MPU-6050 SDA | GPIO 21 | default `Wire` SDA |
-| MPU-6050 AD0 | GND | sets address `0x68` |
+| MPU-6050 AD0 | leave unconnected | firmware finds the chip at `0x68` or `0x69` |
 | GPS VIN | 3V3 or 5V | depends on your breakout's regulator |
 | GPS GND | GND | |
 | GPS TX | GPIO 16 | GPS transmits → ESP32 receives |

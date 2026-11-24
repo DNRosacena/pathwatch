@@ -73,7 +73,7 @@ fix it before telling them anything else.
 
 | Part | ESP32 pins / notes |
 |---|---|
-| MPU-6050 | SDA **21**, SCL **22**, 3.3 V, **AD0 → GND** (addr 0x68; clones report WHO_AM_I 0x70/0x72) |
+| MPU-6050 | SDA **21**, SCL **22**, 3.3 V. AD0 is **not** connected on the PCB; firmware probes 0x68 then 0x69 (boot log prints which). Clones report WHO_AM_I 0x70/0x72 |
 | OLED 0.96" SSD1306 128×64 | same I2C bus, 0x3C/0x3D. U8g2 `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`. Module pin order is VCC-GND |
 | Adafruit Ultimate GPS (MTK3339) | GPS TX → **16**, GPS RX ← **17**, **VIN on 3.3 V** (VIN takes 3–5 V; its 3V3 pin is an output) |
 | LEDs | red **25**, yellow **26**, green **27**, active high |

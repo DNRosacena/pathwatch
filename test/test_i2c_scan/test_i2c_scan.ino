@@ -10,7 +10,7 @@
  *   MPU-6050 GND -> GND
  *   MPU-6050 SCL -> GPIO 22
  *   MPU-6050 SDA -> GPIO 21
- *   MPU-6050 AD0 -> GND      (sets address 0x68; to 3V3 gives 0x69)
+ *   MPU-6050 AD0 unconnected (module pull-down gives 0x68; high gives 0x69)
  *
  * Expected output: "0x68  <- MPU-6050". Anything else is a wiring fault.
  */
@@ -46,7 +46,7 @@ void loop() {
   if (found == 0) {
     Serial.println(F("  nothing found."));
     Serial.println(F("  Check: 3V3 not 5V · SDA/SCL not swapped · common ground"));
-    Serial.println(F("  · AD0 tied to GND · board actually powered"));
+    Serial.println(F("  · board actually powered"));
   } else {
     Serial.printf("  %d device(s)\n", found);
   }
