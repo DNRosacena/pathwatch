@@ -75,6 +75,7 @@ OtaPortal   ota;
 String deviceUid;
 uint32_t lastSampleUs = 0;
 uint32_t redUntilMs = 0;     // non-blocking end of the red detection flash
+const char *faultMsg = nullptr;   // set once setup() hits a fatal fault
 uint32_t lastReportMs = 0;
 uint32_t detectionsThisSession = 0;
 
@@ -168,6 +169,48 @@ static void enterUpdateMode() {
   ota.run(deviceUid, FIRMWARE_VERSION, UPDATE_IDLE_TIMEOUT_MS);
 }
 
+/// BLE data link + terminal. Idempotent: a fault can bring it up early.
+static void startBle() {
+  static bool started = false;
+  if (started) return;
+  started = true;
+  ble.begin(&buffer, deviceUid,
+            [](long epoch) { gps.setEpoch(epoch); },
+            []() { return readBatteryMv(); },
+            []() { return gps.hasFix(); },
+            []() { return imu.baseline(); });
+  console.begin(ble.server(), handleCommand);
+  // Only now that BOTH services exist is it safe to advertise.
+  ble.startAdvertising();
+  Serial.println(F("BLE advertising (PathWatch + Nordic UART console)."));
+}
+
+/*
+ * A fault setup() cannot get past. Never returns.
+ *
+ * It used to be a bare blink loop, which left the unit invisible over BLE —
+ * so with no laptop there was no way to learn WHAT failed or to push a fix.
+ * Now BLE comes up anyway, the fault is repeated to any connected terminal,
+ * and 's' and 'u' keep working (handleCommand refuses the rest while
+ * faultMsg is set, since they would touch hardware that is not there).
+ */
+static void fatal(const char *msg, const char *oledLine2, uint32_t blinkMs) {
+  faultMsg = msg;
+  Serial.printf("FATAL: %s\n", msg);
+  oled.showMessage(oledLine2, "see BLE terminal");
+  startBle();
+  uint32_t lastSay = 0;
+  while (true) {
+    faultBlink(blinkMs);
+    if (Serial.available()) handleCommand(Serial.read());
+    console.service();
+    if (millis() - lastSay > 5000) {
+      lastSay = millis();
+      LOGF("FATAL: %s. Only s and u work.\n", msg);
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_LED, OUTPUT);
@@ -216,8 +259,7 @@ void setup() {
 #endif
 
   if (!buffer.begin()) {
-    Serial.println(F("FATAL: LittleFS would not mount. Detections cannot be stored."));
-    while (true) faultBlink(150);
+    fatal("LittleFS would not mount", "STORAGE FAULT", 150);
   }
   Serial.printf("Buffer: %lu detection(s) carried over\n",
                 (unsigned long)buffer.pending());
@@ -234,9 +276,7 @@ void setup() {
   }
 
   if (!imu.begin()) {
-    Serial.println(F("FATAL: no MPU-6050. Run test/test_i2c_scan first."));
-    oled.showMessage("NO IMU FOUND", "check wiring");
-    while (true) faultBlink(400);
+    fatal("no MPU-6050 - check SDA 21, SCL 22, AD0, power", "NO IMU FOUND", 400);
   }
   Serial.printf("IMU ready. Baseline %.4f g, range +/-%dg (%.0f LSB/g)\n",
                 imu.baseline(), imu.rangeG(), imu.lsbPerG());
@@ -251,15 +291,7 @@ void setup() {
                 GPS_UPDATE_HZ);
   oled.showMessage("Waiting for GPS", "go outside");
 
-  ble.begin(&buffer, deviceUid,
-            [](long epoch) { gps.setEpoch(epoch); },
-            []() { return readBatteryMv(); },
-            []() { return gps.hasFix(); },
-            []() { return imu.baseline(); });
-  console.begin(ble.server(), handleCommand);
-  // Only now that BOTH services exist is it safe to advertise.
-  ble.startAdvertising();
-  Serial.println(F("BLE advertising (PathWatch + Nordic UART console)."));
+  startBle();
 
 #ifdef WIFI_UPLOAD_ENABLED
   if (prov.complete()) {
@@ -382,6 +414,12 @@ static void emitRawNmea(const String &line) {
 
 /// Commands, from USB serial or the BLE terminal.
 static void handleCommand(char c) {
+    if (faultMsg) {
+      if (c == 'u') { LOGF("Entering firmware update mode.\n"); delay(200); enterUpdateMode(); }
+      else LOGF("PathWatch %s (built %s %s) UID %s\nFATAL: %s. Only s and u work.\n",
+                FIRMWARE_VERSION, __DATE__, __TIME__, deviceUid.c_str(), faultMsg);
+      return;
+    }
     if (c == 'g') {
       gps.onRawLine = emitRawNmea;
       gps.rawEcho = !gps.rawEcho;
