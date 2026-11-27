@@ -79,9 +79,10 @@ Module*. Two libraries from Library Manager:
 - **U8g2** (olikraus) — the OLED driver for `main`, `test_oled` and
   `test_oled_identify`. Required for `main` to compile even with no display
   fitted; the firmware detects the panel's absence at runtime and runs
-  headless. The panel uses `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`: the
-  Adafruit SSD1306 library rendered speckle and would not refresh on it, so
-  the Adafruit SSD1306 and GFX libraries are no longer used.
+  headless. The fitted panel is an **SH1106** (`U8G2_SH1106_128X64_NONAME_F_HW_I2C`,
+  set by `OLED_SH1106` in `config.h`) — that is also why the Adafruit SSD1306
+  library rendered speckle on it. The Adafruit SSD1306 and GFX libraries are
+  no longer used.
 
 Everything else ships with the ESP32 core. TinyGPSPlus is no longer used.
 
@@ -153,6 +154,7 @@ Flash, open Serial at 115200, then:
 | `x` | Clear the buffer |
 | `b` | Bench mode: speed gate off, so detections record while stationary. Toggle; never saved, a power cycle restores the road gate. OLED shows `BENCH`. |
 | `u` | Firmware update over WiFi (see below) |
+| `o` | Flip the OLED 180° (saved across power cycles) |
 
 ### What the OLED shows
 

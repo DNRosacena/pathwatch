@@ -59,8 +59,8 @@ fix it before telling them anything else.
 - **Always the `min_spiffs` partition scheme.** FQBN:
   `esp32:esp32:esp32:PartitionScheme=min_spiffs`. The default scheme's 1.3 MB
   app slot cannot hold BLE + WiFi; Huge APP has no OTA slot. The build is
-  **~1.95 MB of 1.97 MB (99%) since WiFi upload went on in 0.3.0 — about
-  14 KB left.** Report the size after every build. Do not add libraries; if
+  **~1.956 MB of 1.966 MB (99%) since WiFi upload went on in 0.3.0 — about
+  10 KB left (0.3.3).** Report the size after every build. Do not add libraries; if
   something must grow, say so and propose what to cut first.
 - **Never break the update path.** `main/ota_update.h`, the `u` command, the
   BOOT window early in `setup()`, and `fatal()` keeping BLE alive are the
@@ -77,7 +77,7 @@ fix it before telling them anything else.
 | Part | ESP32 pins / notes |
 |---|---|
 | MPU-6050 | SDA **21**, SCL **22**, 3.3 V. AD0 is **not** connected on the PCB; firmware probes 0x68 then 0x69 (boot log prints which). Clones report WHO_AM_I 0x70/0x72 |
-| OLED 0.96" SSD1306 128×64 | same I2C bus, 0x3C/0x3D. U8g2 `U8G2_SSD1306_128X64_NONAME_F_HW_I2C`. Module pin order is VCC-GND |
+| OLED 128×64, **SH1106** (since 0.3.3; was driven as SSD1306, which cut 2 px left and left garbage right) | same I2C bus, 0x3C/0x3D. U8g2 `U8G2_SH1106_128X64_NONAME_F_HW_I2C` (`OLED_SH1106` in config.h). Module pin order is VCC-GND. `o` flips it 180° (saved in NVS) |
 | Adafruit Ultimate GPS (MTK3339) | GPS TX → **16**, GPS RX ← **17**, **VIN on 3.3 V** (VIN takes 3–5 V; its 3V3 pin is an output) |
 | LEDs | red **25**, yellow **26**, green **27**, active high |
 | Buzzer | **14**, held LOW, never driven (no transistor on the board yet) |
@@ -99,7 +99,7 @@ to 5.0 V → ESP32 VIN. On the bench it is just USB.
 | `buffer_store.h` | LittleFS NDJSON at `/buffer.ndjson`, cap **300** (128 KB FS). Records freed only on ACK; rewrite-and-rename on drop |
 | `ble_link.h` | Data service the app uses. Streams buffer as chunked NDJSON, `{"end":true,"count":N}`, frees on `ACK:N`. Live push when app sends `LIVE:1` |
 | `ble_console.h` | Nordic UART terminal (for "Serial Bluetooth Terminal"). `LOGF()` writes to USB serial **and** BLE |
-| `display.h` | OLED status page, 2 Hz cap (a full redraw costs ~23 ms of sampling) |
+| `display.h` | OLED: inverted status bar, big speed + READY/SLOW/NO FIX, unsent count, bottom ticker paging last detection ↔ UID every 4 s; inverted full-screen detection flash. 2 Hz cap (a full redraw costs ~23 ms of sampling) — hence paging, never smooth scrolling |
 | `ota_update.h` | WiFi update page (SoftAP + captive DNS + `Update`). Refuses merged/bootloader/partition images |
 | `provisioning.h`, `uploader.h` | Direct WiFi→Supabase upload (`device-ingest`), **on since 0.3.0**. Credentials (SSID, password, project ref, ingest token) live in NVS, set via the setup portal. Uploads only while no phone is connected over BLE |
 
@@ -148,6 +148,7 @@ by lowering `MIN_SPEED_KPH` in source.
 | `u` | firmware update mode |
 | `w` | open the WiFi setup portal (5 min) |
 | `f` | forget stored WiFi credentials and token |
+| `o` | flip the OLED 180° (saved) |
 
 In a **fault** (no IMU, LittleFS won't mount) the unit does not trap
 silently: BLE still comes up, the fault repeats every 5 s, and only `s` and

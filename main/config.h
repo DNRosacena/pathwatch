@@ -35,6 +35,10 @@ static const int PIN_LED_GREEN  = 27;  // solid = GPS fix
 // than a GPIO can safely source.
 static const int PIN_BUZZER     = 14;
 
+// OLED controller. The fitted module is an SH1106 (see display.h for how that
+// was established from photos). 0 = genuine SSD1306.
+#define OLED_SH1106 1
+
 /*
  * GPS fix rate, in Hz. 1 or 5 only.
  *
@@ -122,7 +126,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.3.2";   // bump on every OTA build
+static const char *FIRMWARE_VERSION = "0.3.3";   // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*

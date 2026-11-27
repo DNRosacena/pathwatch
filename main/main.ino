@@ -352,6 +352,7 @@ void setup() {
 #ifdef WIFI_UPLOAD_ENABLED
   Serial.println(F("           w = setup portal  f = forget network credentials"));
 #endif
+  Serial.println(F("           o = flip the OLED 180 degrees (saved)"));
   Serial.println(F("Also available wirelessly: connect a BLE terminal app to"));
   Serial.printf ("PathWatch-%s and use the Nordic UART service.\n\n",
                  deviceUid.c_str());
@@ -481,6 +482,10 @@ static void handleCommand(char c) {
              "  Never ride like this. Send b again, or power-cycle, to restore.\n");
       else
         LOGF("Road mode: speed gate back to %.0f km/h.\n", activeMinSpeedKph);
+    }
+    else if (c == 'o') {
+      oled.setFlipped(!oled.flipped());
+      LOGF("OLED %s (saved).\n", oled.flipped() ? "flipped 180 degrees" : "normal way up");
     }
     else if (c == 'c') runCalibration();
     else if (c == 'x') { buffer.clear(); ble.refreshStatus(); LOGF("Buffer cleared.\n"); }
