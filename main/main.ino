@@ -243,10 +243,12 @@ void setup() {
 #ifdef WIFI_UPLOAD_ENABLED
   // Deliberately before the IMU and GPS init, both of which trap forever on
   // failure. A unit with nothing wired to it must still be provisionable.
+  // The update page rides on the setup portal, so BOOT stays a recovery path.
+  prov.extraRoutes = [](WebServer &s) { ota.attach(s, deviceUid, FIRMWARE_VERSION); };
   prov.load();
   if (!prov.complete()) {
-    Serial.println(F("No network credentials stored — opening setup portal."));
-    prov.runPortal(deviceUid, PORTAL_TIMEOUT_MS);
+    Serial.println(F("No network credentials stored — opening setup portal for 60 s."));
+    prov.runPortal(deviceUid, PORTAL_AUTO_TIMEOUT_MS);
   } else if (setupRequested()) {
     prov.runPortal(deviceUid, PORTAL_TIMEOUT_MS);
   }

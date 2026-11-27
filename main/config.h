@@ -122,7 +122,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.2.1";   // bump on every OTA build
+static const char *FIRMWARE_VERSION = "0.3.0";   // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*
@@ -135,7 +135,9 @@ static const char *FIRMWARE_VERSION = "0.2.1";   // bump on every OTA build
  * leave the feature permanently off no matter what you set it to. That is the
  * kind of bug you lose an evening to.
  */
-// #define WIFI_UPLOAD_ENABLED   // uncomment once you have secrets.h and a device token
+#define WIFI_UPLOAD_ENABLED   // ON since 0.3.0. Credentials come from the setup portal
+                              // (or BLE provisioning) at runtime, not from source.
+                              // Costs flash: the build sits at ~99% of min_spiffs.
 static const int   UPLOAD_BATCH_MAX    = 100;   // server hard limit is 200
 
 /*
@@ -146,7 +148,13 @@ static const int   UPLOAD_BATCH_MAX    = 100;   // server hard limit is 200
  * unit is still fully functional over BLE, so blocking here forever would
  * break the path that needs none of this.
  */
-static const uint32_t PORTAL_TIMEOUT_MS = 300000;   // 5 minutes
+static const uint32_t PORTAL_TIMEOUT_MS = 300000;   // 5 minutes, when asked for
+
+// When the portal opens BY ITSELF because nothing is stored. Short, because
+// an unprovisioned unit is otherwise fully working and this runs on every
+// boot until it is provisioned. Any page load extends the deadline to 3 min,
+// so somebody actually using the form is never cut off.
+static const uint32_t PORTAL_AUTO_TIMEOUT_MS = 60000;
 
 // The BOOT button. Pressed in the first few seconds AFTER power-up (not
 // during — GPIO0 low at reset means flash download mode) it reopens the

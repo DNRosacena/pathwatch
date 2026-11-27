@@ -198,19 +198,21 @@ Then, from any phone or tablet:
 Bump `FIRMWARE_VERSION` in `config.h` on every OTA build. Only upload builds of
 `main/` — a sketch without `ota_update.h` cannot be replaced over the air.
 
-### Turning on WiFi upload
+### WiFi upload
 
-Off by default, because it needs credentials and BLE does not.
+**On since 0.3.0** (`#define WIFI_UPLOAD_ENABLED` in `config.h`). The unit
+uploads straight to Supabase over WiFi whenever no phone is connected over
+BLE. It needs credentials, which it gets at runtime — never from source.
 
-1. Uncomment `#define WIFI_UPLOAD_ENABLED` in `config.h`.
-2. Keep the **Minimal SPIFFS** scheme (see above). The WiFi upload build
-   measured 1,924,035 bytes, which still fits its 1,966,080-byte slot, but
-   only just. **Huge APP** has more room but no OTA, so updates would need USB
-   again.
-3. In the app: **Device → Issue WiFi ingest token**. Shown **once** — the
+The build is ~1.95 MB of the Minimal SPIFFS slot's 1,966,080 bytes (**99%**).
+Huge APP has more room but no OTA, so updates would need USB again.
+
+1. In the app: **Device → Issue WiFi ingest token**. Shown **once** — the
    database stores only its SHA-256.
-4. Power the unit and press **BOOT** within 3 seconds, or send `w` from any
-   console. It raises an access point:
+2. With nothing stored, the unit opens the setup portal by itself for 60 s at
+   boot (3 min once someone loads the page), then carries on BLE-only.
+   Otherwise press **BOOT** within 3 seconds of power-up, or send `w` from
+   any console. It raises an access point:
 
    | | |
    |---|---|
@@ -218,9 +220,12 @@ Off by default, because it needs credentials and BLE does not.
    | Password | the full device UID, printed on the unit (`PW-` + 12 hex) |
    | Then open | `http://192.168.4.1/` (most phones pop it up by themselves) |
 
-   Enter the WiFi network, its password, the Supabase project ref and the
-   ingest token. The unit tests the connection, stores everything in NVS, and
-   reboots onto your network.
+   Enter the WiFi network (2.4 GHz only), its password, the Supabase project
+   ref and the ingest token. The unit tests the connection, stores everything
+   in NVS, and reboots onto your network.
+
+   The portal page also links to **Firmware update** (`/update`), so on this
+   build BOOT is still a recovery path for a bad image.
 
 Press BOOT *after* power-up, never during — GPIO0 held low at reset puts the
 ESP32 into flash download mode before any of this code runs.
@@ -236,6 +241,7 @@ Approximate cost, measured not guessed:
 | BLE only (default partition) | 1,204,683 (91%) — no longer fits with OTA |
 | BLE + OTA update page (Minimal SPIFFS) | 1,815,119 (92%) |
 | WiFi upload + setup portal (Huge APP) | 1,924,035 (61%) |
+| WiFi upload + portal + OTA (Minimal SPIFFS), 0.3.0 | 1,951,447 (99%) |
 
 The portal itself is ~35 KB of that. Almost all the rest is the WiFi stack,
 which the upload path needs regardless.

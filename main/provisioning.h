@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <functional>
 
 /*
  * SoftAP provisioning portal.
@@ -52,6 +53,9 @@ class Provisioning {
   const String &ref()   const { return ref_;   }
   const String &token() const { return token_; }
 
+  /// Extra routes mounted on the portal's server (the firmware update page).
+  std::function<void(WebServer &)> extraRoutes;
+
   void clear() {
     Preferences p;
     if (p.begin(NVS_NS, false)) { p.clear(); p.end(); }
@@ -89,6 +93,7 @@ class Provisioning {
 
     http_.on("/",     [this]() { touch(); sendForm(); });
     http_.on("/save", HTTP_POST, [this]() { touch(); handleSave(); });
+    if (extraRoutes) extraRoutes(http_);
     // Every captive-portal probe (Apple's hotspot-detect, Android's
     // generate_204) lands here and gets bounced to the form, which is what
     // makes the login sheet pop up by itself.
@@ -191,7 +196,9 @@ class Provisioning {
            "<label>Ingest token</label>"
            "<input name=token autocapitalize=off autocorrect=off required "
            "placeholder='shown once in the app'>"
-           "<button>Save and connect</button></form>");
+           "<button>Save and connect</button></form>"
+           "<p style='margin-top:26px;text-align:center'>"
+           "<a href=/update style='color:#8ab4f8'>Firmware update</a></p>");
     http_.send(200, "text/html", p);
   }
 

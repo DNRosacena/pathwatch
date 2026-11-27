@@ -39,6 +39,8 @@ class OtaPortal {
     version_ = version;
     uid_     = uid;
     idleMs_  = idleTimeoutMs;
+    http_    = &own_;
+    attached_ = false;
 
     WiFi.persistent(false);
     WiFi.mode(WIFI_AP);
@@ -54,18 +56,18 @@ class OtaPortal {
     dns_.setErrorReplyCode(DNSReplyCode::NoError);
     dns_.start(53, "*", WiFi.softAPIP());
 
-    http_.on("/", HTTP_GET, [this]() { touch(); sendPage(); });
-    http_.on("/update", HTTP_POST,
-             [this]() { touch(); finish(); },
-             [this]() { touch(); receive(); });
+    http_->on("/", HTTP_GET, [this]() { touch(); sendPage(); });
+    http_->on("/update", HTTP_POST,
+              [this]() { touch(); finish(); },
+              [this]() { touch(); receive(); });
     // Captive-portal probes land here and get bounced to the page, so the
     // tablet's "sign in to network" sheet opens it by itself.
-    http_.onNotFound([this]() {
+    http_->onNotFound([this]() {
       touch();
-      http_.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/");
-      http_.send(302, "text/plain", "");
+      http_->sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/");
+      http_->send(302, "text/plain", "");
     });
-    http_.begin();
+    http_->begin();
 
     Serial.println(F("\n=========================================="));
     Serial.println(F("  FIRMWARE UPDATE MODE"));
@@ -79,7 +81,7 @@ class OtaPortal {
     done_ = false;
     while (!done_ && (int32_t)(deadline_ - millis()) > 0) {
       dns_.processNextRequest();
-      http_.handleClient();
+      http_->handleClient();
       // Yellow and the on-board LED blink together: "update mode".
       const bool on = (millis() / 150) % 2;
       digitalWrite(PIN_LED, on);
@@ -95,15 +97,32 @@ class OtaPortal {
       ESP.restart();
     }
 
-    http_.stop();
+    http_->stop();
     dns_.stop();
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_OFF);
     Serial.println(F("[update] timed out — nothing changed, continuing"));
   }
 
+  /*
+   * Mount /update on a server somebody else is running — the WiFi setup
+   * portal. On a WiFi build the BOOT button opens that portal instead of
+   * run(), and without this the recovery path would be gone: a build that
+   * hangs before BLE comes up could only be fixed over USB.
+   */
+  void attach(WebServer &srv, const String &uid, const char *version) {
+    http_ = &srv;
+    uid_ = uid;
+    version_ = version;
+    attached_ = true;
+    srv.on("/update", HTTP_GET, [this]() { sendPage(); });
+    srv.on("/update", HTTP_POST, [this]() { finish(); }, [this]() { receive(); });
+  }
+
  private:
-  WebServer http_{80};
+  WebServer  own_{80};
+  WebServer *http_ = &own_;
+  bool       attached_ = false;
   DNSServer dns_;
   String    apName_, uid_, error_;
   const char *version_ = "";
@@ -123,7 +142,7 @@ class OtaPortal {
 
   /// Called once per chunk while the file streams in.
   void receive() {
-    HTTPUpload &u = http_.upload();
+    HTTPUpload &u = http_->upload();
 
     if (u.status == UPLOAD_FILE_START) {
       ok_ = true;
@@ -165,8 +184,13 @@ class OtaPortal {
                   "firmware. This network will disappear for a moment.</p>"
                   "<p>Check the version over BLE with <b>s</b>, or re-enter "
                   "update mode to see it here.</p>"), 200);
-      http_.client().flush();
+      http_->client().flush();
       done_ = true;
+      if (attached_) {             // nobody else's loop will restart us
+        Serial.println(F("[update] success — rebooting into the new firmware"));
+        delay(800);
+        ESP.restart();
+      }
     } else {
       if (!error_.length()) error_ = "No file received.";
       sendPage(500);
@@ -201,7 +225,7 @@ class OtaPortal {
         ".e{background:#3a1d1d;border:1px solid #6b2b2b;padding:11px;border-radius:10px;"
         "font-size:13px;margin:14px 0}</style>");
     p += body;
-    http_.send(code, "text/html", p);
+    http_->send(code, "text/html", p);
   }
 
   void sendPage(int code = 200) {
