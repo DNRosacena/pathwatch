@@ -156,8 +156,15 @@ class OtaPortal {
       } else if (name.indexOf("merged") >= 0 || name.indexOf("bootloader") >= 0 ||
                  name.indexOf("partitions") >= 0) {
         fail("Wrong file: upload main.ino.bin, not " + u.filename + ".");
-      } else if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-        fail(String("Could not start: ") + Update.errorString());
+      } else {
+        // A previous upload that the browser dropped mid-way (tablet left
+        // the network, page closed) never reaches END or ABORTED, so Update
+        // still thinks it is running and begin() refuses with "No Error".
+        if (Update.isRunning()) Update.abort();
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+          fail(String("Could not start: ") + Update.errorString() +
+               " (free heap " + ESP.getFreeHeap() + " B). Re-enter update mode and retry.");
+        }
       }
     } else if (u.status == UPLOAD_FILE_WRITE) {
       if (ok_ && Update.write(u.buf, u.currentSize) != u.currentSize) {

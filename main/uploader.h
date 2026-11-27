@@ -30,7 +30,9 @@ class Uploader {
 
   /// Non-blocking-ish: returns immediately unless it is time to try again.
   void service() {
-    if (store_->pending() == 0) return;
+    // Not configured (no credentials in NVS, no secrets.h): begin() was
+    // never called. Without this a unit with anything buffered crash-loops.
+    if (!store_ || store_->pending() == 0) return;
     if (millis() - lastAttempt_ < UPLOAD_RETRY_MS) return;
     lastAttempt_ = millis();
 
