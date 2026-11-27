@@ -76,6 +76,7 @@ String deviceUid;
 uint32_t lastSampleUs = 0;
 uint32_t redUntilMs = 0;     // non-blocking end of the red detection flash
 const char *faultMsg = nullptr;   // set once setup() hits a fatal fault
+uint32_t restartAtMs = 0;         // deferred reboot after BLE provisioning
 uint32_t lastReportMs = 0;
 uint32_t detectionsThisSession = 0;
 
@@ -295,6 +296,31 @@ void setup() {
   oled.showMessage("Waiting for GPS", "go outside");
 
   startBle();
+#ifdef WIFI_UPLOAD_ENABLED
+  // Provisioning over BLE: the app sends SSID, password, project ref and the
+  // ingest token it just issued. Same NVS keys as the portal form.
+  ble.onProvision = [](const String &ssid, const String &pass,
+                       const String &ref, const String &token) -> String {
+    prov.save(ssid, pass, ref, token);
+    LOGF("WiFi credentials received over BLE; testing \"%s\"...\n", ssid.c_str());
+    WiFi.mode(WIFI_STA);
+    const bool ok = Provisioning::testJoin(ssid, pass, 15000);
+    String reply;
+    if (ok) {
+      reply = "{\"prov\":\"ok\",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
+      LOGF("Joined, %s. Restarting in 2 s to start uploading.\n",
+           WiFi.localIP().toString().c_str());
+    } else {
+      reply = "{\"prov\":\"saved\",\"msg\":\"Saved, but could not join the network. "
+              "Check the password and that it is 2.4 GHz.\"}";
+      LOGF("Saved, but could not join. Restarting in 2 s anyway.\n");
+    }
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    restartAtMs = millis() + 2000;   // let the reply reach the phone first
+    return reply;
+  };
+#endif
 
 #ifdef WIFI_UPLOAD_ENABLED
   if (prov.complete()) {
@@ -338,6 +364,7 @@ void loop() {
   console.service();   // commands queued by the BLE write callback
   gps.poll();
   ble.service();
+  if (restartAtMs && (int32_t)(millis() - restartAtMs) >= 0) ESP.restart();
 
   // -- status LEDs ----------------------------------------------------------
   digitalWrite(PIN_LED_GREEN,  gps.hasFix());

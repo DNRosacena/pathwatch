@@ -53,6 +53,27 @@ class Provisioning {
   const String &ref()   const { return ref_;   }
   const String &token() const { return token_; }
 
+  /// Store all four values in NVS (and in memory). Shared by the portal form
+  /// and BLE provisioning so both write exactly the same keys.
+  void save(const String &ssid, const String &pass, const String &ref,
+            const String &token) {
+    Preferences p;
+    if (p.begin(NVS_NS, false)) {
+      p.putString("ssid", ssid);  p.putString("pass",  pass);
+      p.putString("ref",  ref);   p.putString("token", token);
+      p.end();
+    }
+    ssid_ = ssid; pass_ = pass; ref_ = ref; token_ = token;
+  }
+
+  /// Try to join a network as a station. Leaves WiFi connected on success.
+  static bool testJoin(const String &ssid, const String &pass, uint32_t ms) {
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    const uint32_t until = millis() + ms;
+    while (WiFi.status() != WL_CONNECTED && (int32_t)(until - millis()) > 0) delay(250);
+    return WiFi.status() == WL_CONNECTED;
+  }
+
   /// Extra routes mounted on the portal's server (the firmware update page).
   std::function<void(WebServer &)> extraRoutes;
 
@@ -218,20 +239,10 @@ class Provisioning {
     // the access point onto the station's channel, which drops the phone
     // mid-request. If that happens the answers are already safe; the user
     // rejoins and the page tells them what went wrong.
-    Preferences p;
-    if (p.begin(NVS_NS, false)) {
-      p.putString("ssid", ssid);  p.putString("pass",  pass);
-      p.putString("ref",  ref);   p.putString("token", token);
-      p.end();
-    }
-    ssid_ = ssid; pass_ = pass; ref_ = ref; token_ = token;
+    save(ssid, pass, ref, token);
 
     Serial.printf("[setup] testing %s\n", ssid.c_str());
-    WiFi.begin(ssid.c_str(), pass.c_str());
-    const uint32_t until = millis() + 15000;
-    while (WiFi.status() != WL_CONNECTED && (int32_t)(until - millis()) > 0) delay(250);
-
-    if (WiFi.status() != WL_CONNECTED) {
+    if (!testJoin(ssid, pass, 15000)) {
       lastError_ = "Saved, but could not join \"" + ssid +
                    "\". Check the password, or that it is 2.4 GHz — the ESP32 "
                    "cannot see 5 GHz networks.";

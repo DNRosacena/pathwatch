@@ -227,6 +227,11 @@ Huge APP has more room but no OTA, so updates would need USB again.
    The portal page also links to **Firmware update** (`/update`), so on this
    build BOOT is still a recovery path for a bad image.
 
+**Or skip the portal (Android, firmware 0.3.1+):** after **Issue WiFi ingest
+token**, tap **Send to unit**, enter the network name and password, and pick
+the unit. The app writes everything over BLE; the unit tests the network,
+reports back and restarts. Protocol: app repo `docs/device-protocol.md` §3.3b.
+
 Press BOOT *after* power-up, never during — GPIO0 held low at reset puts the
 ESP32 into flash download mode before any of this code runs.
 

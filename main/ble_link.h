@@ -107,10 +107,34 @@ class BleLink {
   /// Call from loop(). Streaming is done here, not in the BLE callback, to
   /// keep the stack's callback thread short.
   void service() {
+    if (provRequested_) {
+      provRequested_ = false;
+      String reply;
+      if (!onProvision) {
+        reply = "{\"prov\":\"error\",\"msg\":\"This firmware has no WiFi upload.\"}";
+      } else if (!provSsid_.length() || !provRef_.length() || !provToken_.length()) {
+        reply = "{\"prov\":\"error\",\"msg\":\"Network, project ref and token are all required.\"}";
+      } else {
+        reply = onProvision(provSsid_, provPass_, provRef_, provToken_);
+      }
+      // Do not keep credentials in RAM longer than needed.
+      provSsid_ = provPass_ = provRef_ = provToken_ = "";
+      notifyLine(reply);
+    }
     if (!syncRequested_) return;
     syncRequested_ = false;
     streamBuffer();
   }
+
+  /*
+   * BLE provisioning: the app writes NET_SSID / NET_PASS / NET_REF /
+   * NET_TOKEN, then NET_SAVE. Set by main.ino on WiFi builds; it saves,
+   * test-joins, and returns one JSON line ({"prov":"ok"|"saved"|"error",...})
+   * that is notified on the DATA characteristic. Runs from loop(), never from
+   * the BLE callback, because the join test blocks for up to 15 s.
+   */
+  std::function<String(const String &, const String &, const String &,
+                       const String &)> onProvision;
 
   /*
    * Push one detection the moment it happens, for live mode.
@@ -151,6 +175,8 @@ class BleLink {
   volatile bool syncRequested_ = false;
   volatile bool liveEnabled_ = false;
   volatile bool streaming_ = false;
+  volatile bool provRequested_ = false;
+  String provSsid_, provPass_, provRef_, provToken_;
 
   std::function<void(long)> onTime_;
   std::function<int()> batteryMv_;
@@ -205,6 +231,24 @@ class BleLink {
     void onWrite(BLECharacteristic *c) override {
       if (!g_bleLink) return;
       String cmd = String(c->getValue().c_str());
+
+      // Provisioning values are taken verbatim (a WiFi password may begin or
+      // end with a space), minus only the newline the app appends. They are
+      // never echoed to the log.
+      if (cmd.startsWith("NET_")) {
+        while (cmd.endsWith("\n") || cmd.endsWith("\r")) cmd.remove(cmd.length() - 1);
+        const int colon = cmd.indexOf(':');
+        const String key = colon < 0 ? cmd : cmd.substring(0, colon);
+        const String val = colon < 0 ? String() : cmd.substring(colon + 1);
+        Serial.printf("[BLE] <- %s\n", key.c_str());
+        if      (key == "NET_SSID")  g_bleLink->provSsid_  = val;
+        else if (key == "NET_PASS")  g_bleLink->provPass_  = val;
+        else if (key == "NET_REF")   g_bleLink->provRef_   = val;
+        else if (key == "NET_TOKEN") g_bleLink->provToken_ = val;
+        else if (key == "NET_SAVE")  g_bleLink->provRequested_ = true;
+        return;
+      }
+
       cmd.trim();
       if (cmd.isEmpty()) return;
       Serial.printf("[BLE] <- %s\n", cmd.c_str());

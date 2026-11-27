@@ -125,7 +125,10 @@ by lowering `MIN_SPEED_KPH` in source.
 
 - Service `7a1f0000-5b1e-4c6a-9b2e-0c1a2b3c4d5e`; chars DATA `…0001`
   (notify), CONTROL `…0002` (write: `SYNC`, `ACK:<n>`, `CLEAR`,
-  `TIME:<epoch>`, `LIVE:0|1`), STATUS `…0003` (read JSON:
+  `TIME:<epoch>`, `LIVE:0|1`, and since 0.3.1 BLE provisioning:
+  `NET_SSID:` `NET_PASS:` `NET_REF:` `NET_TOKEN:` then `NET_SAVE` → one
+  `{"prov":"ok"|"saved"|"error",...}` line on DATA, then restart. Values are
+  verbatim and never logged), STATUS `…0003` (read JSON:
   `uid, fw, pending, [battery_mv], calib_g, gps_fix`).
 - Detection line: `{"t","lat","lon","g","kph","conf","severity","hdop","sample_window_ms"}`;
   live pushes add `"live":true`.
