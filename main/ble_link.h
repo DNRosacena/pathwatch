@@ -161,6 +161,25 @@ class BleLink {
 
   bool connected() const { return connected_; }
 
+  /// Why the last BLE link ended. 0 drops = none since boot.
+  uint32_t drops() const { return drops_; }
+  uint8_t lastDropReason() const { return lastDropReason_; }
+  uint32_t lastDropAfterMs() const { return lastDropAfterMs_; }
+
+  /// Plain-words HCI disconnect reason (Core spec Vol 1 Part F).
+  static const char *reasonText(uint8_t r) {
+    switch (r) {
+      case 0x08: return "(link lost: radio/antenna/power)";
+      case 0x13: return "(phone ended it)";
+      case 0x16: return "(unit ended it)";
+      case 0x22: return "(protocol timeout)";
+      case 0x3B: return "(bad connection parameters)";
+      case 0x3D: return "(MIC failure)";
+      case 0x3E: return "(never fully connected: radio)";
+      default:   return "";
+    }
+  }
+
   /// Shared with BleConsole — a second BLEServer is not possible.
   BLEServer *server() const { return server_; }
   bool liveEnabled() const { return liveEnabled_; }
@@ -172,6 +191,8 @@ class BleLink {
   BLECharacteristic *status_ = nullptr;
   String uid_;
   volatile bool connected_ = false;
+  volatile uint32_t connectedAtMs_ = 0, lastDropAfterMs_ = 0, drops_ = 0;
+  volatile uint8_t lastDropReason_ = 0;
   volatile bool syncRequested_ = false;
   volatile bool liveEnabled_ = false;
   volatile bool streaming_ = false;
@@ -213,16 +234,28 @@ class BleLink {
   }
 
   class ServerCallbacks : public BLEServerCallbacks {
-    void onConnect(BLEServer *s) override {
-      if (g_bleLink) g_bleLink->connected_ = true;
+    // The param overloads, not the bare ones: they carry the HCI reason a
+    // link ended with, which is the only way to tell a radio problem from
+    // the phone simply hanging up.
+    void onConnect(BLEServer *s, esp_ble_gatts_cb_param_t *) override {
+      if (g_bleLink) {
+        g_bleLink->connected_ = true;
+        g_bleLink->connectedAtMs_ = millis();
+      }
       Serial.println(F("[BLE] connected"));
     }
-    void onDisconnect(BLEServer *s) override {
+    void onDisconnect(BLEServer *s, esp_ble_gatts_cb_param_t *param) override {
+      const uint8_t reason = param ? param->disconnect.reason : 0;
       if (g_bleLink) {
         g_bleLink->connected_ = false;
         g_bleLink->liveEnabled_ = false;   // never leave it armed for the next phone
+        g_bleLink->lastDropReason_ = reason;
+        g_bleLink->lastDropAfterMs_ = millis() - g_bleLink->connectedAtMs_;
+        g_bleLink->drops_++;
       }
-      Serial.println(F("[BLE] disconnected; advertising again"));
+      Serial.printf("[BLE] disconnected: 0x%02X %s after %.1f s; advertising again\n",
+                    reason, BleLink::reasonText(reason),
+                    g_bleLink ? g_bleLink->lastDropAfterMs_ / 1000.0f : 0.0f);
       BLEDevice::startAdvertising();
     }
   };

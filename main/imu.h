@@ -33,13 +33,7 @@ class Imu {
     // Genuine parts report 0x68; common clones report 0x70 or 0x72.
     if (who == 0xFF || who == 0x00) return false;
 
-    writeReg(0x6B, 0x00);  // wake
-    delay(100);
-    writeReg(0x6B, 0x01);  // clock from gyro X — steadier than internal RC
-    writeReg(0x1A, 0x03);  // DLPF 44 Hz: keeps impacts, drops engine buzz
-    writeReg(0x1C, 0x08);  // request ±4g — a hard hit exceeds ±2g and clips
-    writeReg(0x19, 0x04);  // 1 kHz / 5 = 200 Hz
-    delay(50);
+    configure();
 
     /*
      * Read the range back and trust the CHIP, not the write.
@@ -65,6 +59,9 @@ class Imu {
 
   uint8_t address() const { return addr_; }
 
+  /// Times the chip was found reset (asleep, reading zeros) and re-woken.
+  uint32_t resets() const { return resets_; }
+
   /// Vertical acceleration in g with gravity removed, or NAN on a bus error.
   float readVerticalG() {
     Wire.beginTransmission(addr_);
@@ -86,6 +83,13 @@ class Imu {
     int16_t ry = (int16_t)((b[2] << 8) | b[3]);
     int16_t rz = (int16_t)((b[4] << 8) | b[5]);
 
+    // All three axes exactly zero is not a reading: gravity alone puts ~1g on
+    // some axis. It is a chip that reset (a supply dip) and came back up in
+    // its power-on SLEEP state. Without this the unit reports a phantom
+    // ~1g "moderate" detection every cooldown, forever.
+    if (rx == 0 && ry == 0 && rz == 0) { zeroSamples_++; recover(); return NAN; }
+    goodSamples_++;
+
     float gx = rx / lsbPerG_, gy = ry / lsbPerG_, gz = rz / lsbPerG_;
 
     // Magnitude minus the at-rest baseline. Using total magnitude rather than
@@ -97,6 +101,8 @@ class Imu {
 
   /// Hold the unit still. Stores the result in NVS so it survives a reboot.
   bool calibrate(uint32_t durationMs = 3000) {
+    // A chip that reset since begin() is asleep and would "calibrate" to 0g.
+    if (readReg(0x6B) & 0x40) recover();
     double sum = 0;
     int samples = 0;
     uint32_t until = millis() + durationMs;
@@ -110,6 +116,7 @@ class Imu {
         int16_t rx = (int16_t)((b[0] << 8) | b[1]);
         int16_t ry = (int16_t)((b[2] << 8) | b[3]);
         int16_t rz = (int16_t)((b[4] << 8) | b[5]);
+        if (rx == 0 && ry == 0 && rz == 0) { recover(); delay(5); continue; }
         sum += sqrt(powf(rx / lsbPerG_, 2) + powf(ry / lsbPerG_, 2) +
                     powf(rz / lsbPerG_, 2));
         samples++;
@@ -166,6 +173,49 @@ class Imu {
   float lsbPerG_ = 8192.0f;
   int   rangeG_ = 4;
   const char *lastError_ = nullptr;
+  uint32_t resets_ = 0, lastRecoverMs_ = 0;
+  uint32_t goodSamples_ = 0, zeroSamples_ = 0;   // between recoveries
+  bool useInternalClock_ = false;
+
+  /// Wake and configure. Shared by begin() and recover().
+  void configure() {
+    // Full chip reset, then reset the accel/gyro/temp signal paths. Clears a
+    // sensor core that came up wedged; harmless on a healthy chip.
+    writeReg(0x6B, 0x80);  // DEVICE_RESET
+    delay(100);
+    writeReg(0x68, 0x07);  // SIGNAL_PATH_RESET: gyro, accel, temp
+    delay(100);
+    writeReg(0x6B, 0x00);  // wake
+    delay(100);
+    // Clock from gyro X is steadier than the internal RC — but a chip whose
+    // gyro is dead never ticks on it and freezes every data register at 0.
+    // recover() falls back to the internal oscillator if that happens.
+    writeReg(0x6B, useInternalClock_ ? 0x00 : 0x01);
+    writeReg(0x1A, 0x03);  // DLPF 44 Hz: keeps impacts, drops engine buzz
+    writeReg(0x1C, 0x08);  // request ±4g — a hard hit exceeds ±2g and clips
+    writeReg(0x19, 0x04);  // 1 kHz / 5 = 200 Hz
+    delay(50);
+  }
+
+  /// Re-wake a chip that reset. Rate-limited: configure() blocks ~150 ms,
+  /// and a supply that keeps dipping must not stall the sampler every loop.
+  void recover() {
+    if (lastRecoverMs_ && millis() - lastRecoverMs_ < 1000) return;
+    lastRecoverMs_ = millis();
+    resets_++;
+    // PWR_MGMT_1 bit 6 (0x40) set = it really reset and is asleep (a supply
+    // dip). Anything else = awake but returning zeros (dead sensor core, as
+    // the first GY-521 on the v2 PCB did).
+    const uint8_t pwr = readReg(0x6B);
+    Serial.printf("[imu] reading zeros (PWR1=0x%02X, %s clock); re-initialised (#%lu, "
+                  "%lu good samples since last)\n",
+                  pwr, useInternalClock_ ? "internal" : "gyro",
+                  (unsigned long)resets_, (unsigned long)goodSamples_);
+    // Nothing good since the last attempt: try the other clock source.
+    if (goodSamples_ == 0) useInternalClock_ = !useInternalClock_;
+    goodSamples_ = zeroSamples_ = 0;
+    configure();
+  }
   float lastMeasured_ = 0.0f;
   int   lastSamples_ = 0;
   uint8_t addr_ = 0x68;   // set by begin(): 0x68 or 0x69

@@ -29,10 +29,10 @@ static const int PIN_LED_RED    = 25;  // flash = detection recorded; blink = fa
 static const int PIN_LED_YELLOW = 26;  // solid = phone connected over BLE
 static const int PIN_LED_GREEN  = 27;  // solid = GPS fix
 
-// Buzzer on the PCB. It is wired straight to the pin with no transistor, so
-// it is held LOW and never driven until its type is known: a passive
-// (magnetic) buzzer has a ~16-40 ohm coil and would pull far more current
-// than a GPIO can safely source.
+// Buzzer on the PCB: TMB12A05, an ACTIVE 5 V magnetic buzzer (own oscillator,
+// on/off only). Wired straight to the pin with no transistor, which is past
+// its rating at 3.3 V — so buzzer.h only ever plays short beeps, each "on"
+// clamped to BUZZER_MAX_ON_MS. Patterns and the reasoning: buzzer.h.
 static const int PIN_BUZZER     = 14;
 
 // OLED controller. The fitted module is an SH1106 (see display.h for how that
@@ -126,7 +126,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.3.3";   // bump on every OTA build
+static const char *FIRMWARE_VERSION = "0.3.11";  // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*

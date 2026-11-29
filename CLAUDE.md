@@ -59,8 +59,8 @@ fix it before telling them anything else.
 - **Always the `min_spiffs` partition scheme.** FQBN:
   `esp32:esp32:esp32:PartitionScheme=min_spiffs`. The default scheme's 1.3 MB
   app slot cannot hold BLE + WiFi; Huge APP has no OTA slot. The build is
-  **~1.956 MB of 1.966 MB (99%) since WiFi upload went on in 0.3.0 — about
-  10 KB left (0.3.3).** Report the size after every build. Do not add libraries; if
+  **~1.958 MB of 1.966 MB (99%) since WiFi upload went on in 0.3.0 — about
+  7.5 KB left (0.3.11).** Report the size after every build. Do not add libraries; if
   something must grow, say so and propose what to cut first.
 - **Never break the update path.** `main/ota_update.h`, the `u` command, the
   BOOT window early in `setup()`, and `fatal()` keeping BLE alive are the
@@ -80,7 +80,7 @@ fix it before telling them anything else.
 | OLED 128×64, **SH1106** (since 0.3.3; was driven as SSD1306, which cut 2 px left and left garbage right) | same I2C bus, 0x3C/0x3D. U8g2 `U8G2_SH1106_128X64_NONAME_F_HW_I2C` (`OLED_SH1106` in config.h). Module pin order is VCC-GND. `o` flips it 180° (saved in NVS) |
 | Adafruit Ultimate GPS (MTK3339) | GPS TX → **16**, GPS RX ← **17**, **VIN on 3.3 V** (VIN takes 3–5 V; its 3V3 pin is an output) |
 | LEDs | red **25**, yellow **26**, green **27**, active high |
-| Buzzer | **14**, held LOW, never driven (no transistor on the board yet) |
+| Buzzer | **14**, TMB12A05 active 5 V buzzer wired straight to the pin (no transistor — over its rating at 3.3 V). Since 0.3.6 `buzzer.h` plays short beeps only, each on-step clamped to 250 ms; `m` mutes (saved in NVS) |
 | Battery sense | GPIO **34**, NOT wired yet → firmware reports "no batt sense" |
 | BOOT button | GPIO 0 — pressed within 3 s **after** power-up opens the WiFi setup portal, whose page links to the firmware update page (`/update`) |
 
@@ -93,11 +93,11 @@ to 5.0 V → ESP32 VIN. On the bench it is just USB.
 |---|---|
 | `main.ino` | setup/loop, status LEDs, command handler, `fatal()`, `startBle()` |
 | `config.h` | **every tunable lives here**: pins, thresholds, UUIDs, version |
-| `imu.h` | MPU-6050 over raw I2C (no library, deliberately): 200 Hz, DLPF 44 Hz, ±4 g. Vertical g = \|accel\| − calibrated baseline, so mounting orientation calibrates out. Baseline in NVS |
+| `imu.h` | MPU-6050 over raw I2C (no library, deliberately): 200 Hz, DLPF 44 Hz, ±4 g. Vertical g = \|accel\| − calibrated baseline, so mounting orientation calibrates out. Baseline in NVS. Since 0.3.7: an all-zero sample (chip reset, or dead sensor core) is dropped as NAN and the chip re-initialised (DEVICE_RESET + signal-path reset, alternating gyro/internal clock), max once per second; counted in `s` as "IMU resets since boot" |
 | `gps_unit.h` | Adafruit GPS: 5 Hz RMC+GGA (GGA carries HDOP; MTK can't do GGA at 10 Hz). Also owns wall-clock time — no RTC, so time comes from the fix or the phone's `TIME:` |
 | `detection.h` | `Detection` + `Detector`. 200 ms windows, peak > 0.35 g noise floor, then gates. Severity: ≥0.60 moderate, ≥1.00 severe, ≥1.60 critical. Heuristic confidence |
 | `buffer_store.h` | LittleFS NDJSON at `/buffer.ndjson`, cap **300** (128 KB FS). Records freed only on ACK; rewrite-and-rename on drop |
-| `ble_link.h` | Data service the app uses. Streams buffer as chunked NDJSON, `{"end":true,"count":N}`, frees on `ACK:N`. Live push when app sends `LIVE:1` |
+| `ble_link.h` | Data service the app uses. Streams buffer as chunked NDJSON, `{"end":true,"count":N}`, frees on `ACK:N`. Live push when app sends `LIVE:1`. Since 0.3.4 records each disconnect's HCI reason (0x08 link lost, 0x13 phone ended it, 0x16 unit ended it…), shown in `s` |
 | `ble_console.h` | Nordic UART terminal (for "Serial Bluetooth Terminal"). `LOGF()` writes to USB serial **and** BLE |
 | `display.h` | OLED: inverted status bar, big speed + READY/SLOW/NO FIX, unsent count, bottom ticker paging last detection ↔ UID every 4 s; inverted full-screen detection flash. 2 Hz cap (a full redraw costs ~23 ms of sampling) — hence paging, never smooth scrolling |
 | `ota_update.h` | WiFi update page (SoftAP + captive DNS + `Update`). Refuses merged/bootloader/partition images |
@@ -140,7 +140,7 @@ by lowering `MIN_SPEED_KPH` in source.
 
 | Key | Does |
 |---|---|
-| `s` | status: version + build time, UID, buffered, fix/sats/HDOP/speed, battery, skip counters |
+| `s` | status: version + build time, UID, buffered, fix/sats/HDOP/speed, battery, skip counters, IMU resets, BLE drops + last reason |
 | `c` | calibrate (unit flat and still, 3 s), saved to NVS |
 | `b` | bench mode toggle (speed gate off), OLED shows `BENCH` |
 | `x` | clear buffer |
@@ -149,6 +149,7 @@ by lowering `MIN_SPEED_KPH` in source.
 | `w` | open the WiFi setup portal (5 min) |
 | `f` | forget stored WiFi credentials and token |
 | `o` | flip the OLED 180° (saved) |
+| `m` | mute / unmute the buzzer (saved) |
 
 In a **fault** (no IMU, LittleFS won't mount) the unit does not trap
 silently: BLE still comes up, the fault repeats every 5 s, and only `s` and

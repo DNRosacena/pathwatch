@@ -48,6 +48,7 @@
 #include "ble_console.h"
 #include "display.h"
 #include "ota_update.h"
+#include "buzzer.h"
 
 #ifdef WIFI_UPLOAD_ENABLED
 // secrets.h is now a FALLBACK, not a requirement: credentials normally come
@@ -71,6 +72,7 @@ BufferStore buffer;
 BleLink     ble;
 BleConsole  console;
 OtaPortal   ota;
+Buzzer      buzzer;
 
 String deviceUid;
 uint32_t lastSampleUs = 0;
@@ -79,6 +81,10 @@ const char *faultMsg = nullptr;   // set once setup() hits a fatal fault
 uint32_t restartAtMs = 0;         // deferred reboot after BLE provisioning
 uint32_t lastReportMs = 0;
 uint32_t detectionsThisSession = 0;
+// GPS fix beeps are debounced: a fix that flickers under a bridge or a tree
+// should not chirp every second.
+bool     fixRaw = false, fixAnnounced = false;
+uint32_t fixChangedMs = 0;
 
 /// Stable identity derived from the factory-programmed MAC. The server
 /// de-duplicates against this, so it must never change for a given unit.
@@ -167,6 +173,8 @@ static bool setupRequested() {
 static void enterUpdateMode() {
   oled.showMessage("UPDATE MODE", ("WiFi PathWatch-" +
                    deviceUid.substring(deviceUid.length() - 6)).c_str());
+  buzzer.update();
+  buzzer.block();      // ota.run() blocks; loop() will not finish the beep
   ota.run(deviceUid, FIRMWARE_VERSION, UPDATE_IDLE_TIMEOUT_MS);
 }
 
@@ -198,6 +206,8 @@ static void startBle() {
 static void fatal(const char *msg, const char *oledLine2, uint32_t blinkMs) {
   faultMsg = msg;
   Serial.printf("FATAL: %s\n", msg);
+  buzzer.fault();      // once, not on every blink
+  buzzer.block();
   oled.showMessage(oledLine2, "see BLE terminal");
   startBle();
   uint32_t lastSay = 0;
@@ -226,9 +236,8 @@ void setup() {
   for (int p : {PIN_LED_RED, PIN_LED_YELLOW, PIN_LED_GREEN}) digitalWrite(p, LOW);
 
   // Buzzer held LOW rather than left floating. GPIO14 puts out PWM while the
-  // chip boots, so a single chirp at power-on is the ESP32, not this code.
-  pinMode(PIN_BUZZER, OUTPUT);
-  digitalWrite(PIN_BUZZER, LOW);
+  // chip boots, so a faint chirp at power-on is the ESP32, not this code.
+  buzzer.begin();
 
   analogReadResolution(12);
   analogSetPinAttenuation(PIN_BATTERY, ADC_11db);
@@ -347,12 +356,13 @@ void setup() {
 #endif
 
   detector.reset();
+  buzzer.ready();   // one short beep: setup finished, unit is sampling
   Serial.println(F("\nCommands:  c = calibrate  s = status  x = clear buffer  g = raw NMEA"));
   Serial.println(F("           u = firmware update over WiFi  b = bench mode (speed gate off)"));
 #ifdef WIFI_UPLOAD_ENABLED
   Serial.println(F("           w = setup portal  f = forget network credentials"));
 #endif
-  Serial.println(F("           o = flip the OLED 180 degrees (saved)"));
+  Serial.println(F("           o = flip the OLED 180 degrees (saved)  m = mute/unmute buzzer (saved)"));
   Serial.println(F("Also available wirelessly: connect a BLE terminal app to"));
   Serial.printf ("PathWatch-%s and use the Nordic UART service.\n\n",
                  deviceUid.c_str());
@@ -364,11 +374,21 @@ void loop() {
   if (Serial.available()) handleCommand(Serial.read());
   console.service();   // commands queued by the BLE write callback
   gps.poll();
+  buzzer.service();
   ble.service();
   if (restartAtMs && (int32_t)(millis() - restartAtMs) >= 0) ESP.restart();
 
   // -- status LEDs ----------------------------------------------------------
   digitalWrite(PIN_LED_GREEN,  gps.hasFix());
+
+  // -- GPS fix beeps (debounced 3 s) ---------------------------------------
+  if (gps.hasFix() != fixRaw) {
+    fixRaw = gps.hasFix();
+    fixChangedMs = millis();
+  } else if (fixRaw != fixAnnounced && millis() - fixChangedMs > 3000) {
+    fixAnnounced = fixRaw;
+    if (fixRaw) buzzer.gpsFix(); else buzzer.gpsLost();
+  }
   digitalWrite(PIN_LED_YELLOW, ble.connected());
   if (redUntilMs && (int32_t)(millis() - redUntilMs) >= 0) {
     digitalWrite(PIN_LED_RED, LOW);
@@ -410,8 +430,9 @@ void loop() {
       // samples after every detection.
       digitalWrite(PIN_LED, HIGH);
       digitalWrite(PIN_LED_RED, HIGH);
-      redUntilMs = millis() + 80;
+      redUntilMs = millis() + 400;   // 80 ms was too short to notice next to the OLED flash
       oled.flashDetection(d);
+      buzzer.detection(d.severity());
     } else {
       Serial.println(F("Buffer FULL — sync to the phone to free space."));
     }
@@ -487,6 +508,11 @@ static void handleCommand(char c) {
       oled.setFlipped(!oled.flipped());
       LOGF("OLED %s (saved).\n", oled.flipped() ? "flipped 180 degrees" : "normal way up");
     }
+    else if (c == 'm') {
+      buzzer.setMuted(!buzzer.muted());
+      LOGF("Buzzer %s (saved).\n", buzzer.muted() ? "muted" : "on");
+      buzzer.ready();   // a no-op when muted, so you hear it only when it is on
+    }
     else if (c == 'c') runCalibration();
     else if (c == 'x') { buffer.clear(); ble.refreshStatus(); LOGF("Buffer cleared.\n"); }
     else if (c == 's') {
@@ -505,9 +531,15 @@ static void handleCommand(char c) {
       LOGF("raw fix flag %d  quality %d  parsed %lu  unparsed %lu\n",
            gps.rawFixFlag() ? 1 : 0, gps.rawFixQuality(),
            gps.sentences(), gps.badSentences());
-      LOGF("Skipped - no fix: %lu, too slow: %lu, poor hdop: %lu\n\n",
+      LOGF("Skipped - no fix: %lu, too slow: %lu, poor hdop: %lu\n",
            (unsigned long)detector.skippedNoFix(),
            (unsigned long)detector.skippedSlow(),
            (unsigned long)detector.skippedHdop());
+      LOGF("IMU resets since boot: %lu\n", (unsigned long)imu.resets());
+      if (ble.drops() == 0) LOGF("BLE drops since boot: 0\n\n");
+      else LOGF("BLE drops since boot: %lu, last 0x%02X %s after %.1f s\n\n",
+                (unsigned long)ble.drops(), ble.lastDropReason(),
+                BleLink::reasonText(ble.lastDropReason()),
+                ble.lastDropAfterMs() / 1000.0f);
     }
 }
