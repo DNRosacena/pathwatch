@@ -152,7 +152,7 @@ Flash, open Serial at 115200, then:
 | `c` | Calibrate — hold the unit still for 3 s. Saved to flash. |
 | `s` | Status: buffer depth, fix, satellites, HDOP, speed, battery, IMU resets, BLE drops and why the last one happened |
 | `x` | Clear the buffer |
-| `b` | Bench mode: speed gate off, so detections record while stationary. Toggle; never saved, a power cycle restores the road gate. OLED shows `BENCH`. |
+| `b` | Asks for the speed gate, then send a number: `0` = bench mode (gate off, records while stationary, OLED shows `BENCH`); e.g. `8` = only record at 8 km/h or faster. Never saved; a power cycle restores the 6 km/h default. |
 | `u` | Firmware update over WiFi (see below) |
 | `o` | Flip the OLED 180° (saved across power cycles) |
 | `m` | Mute / unmute the buzzer (saved across power cycles) |

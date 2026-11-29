@@ -368,11 +368,58 @@ void setup() {
                  deviceUid.c_str());
 }
 
+/*
+ * 'b' speed prompt. 'b' asks for the speed gate on the next line: 0 = bench
+ * mode (gate off), any other number = gate in km/h. Never saved, so a power
+ * cycle always restores MIN_SPEED_KPH. A number ends at CR/LF, or 1.5 s after
+ * its last digit for terminals set to send no line end. Any letter cancels
+ * the prompt and runs as a normal command.
+ */
+static bool     speedPrompt  = false;
+static char     speedBuf[7];
+static uint8_t  speedLen     = 0;
+static uint32_t speedLastMs  = 0;
+
+static void finishSpeedEntry() {
+  speedPrompt = false;
+  speedBuf[speedLen] = '\0';
+  char *end = nullptr;
+  const float v = strtof(speedBuf, &end);
+  const bool ok = speedLen > 0 && end && *end == '\0' &&
+                  v >= 0.0f && v <= SPEED_GATE_MAX_KPH;
+  speedLen = 0;
+  if (!ok) {
+    LOGF("\"%s\" is not a speed (0-%.0f). Gate stays %.1f km/h.\n",
+         speedBuf, SPEED_GATE_MAX_KPH, activeMinSpeedKph);
+    return;
+  }
+  activeMinSpeedKph = v;
+  if (v <= 0.0f)
+    LOGF("BENCH MODE: speed gate OFF, detections record while stationary.\n"
+         "  Never ride like this. Send b then %.0f, or power-cycle, to restore.\n",
+         MIN_SPEED_KPH);
+  else
+    LOGF("Speed gate %.1f km/h until power-cycle (default %.0f).\n",
+         v, MIN_SPEED_KPH);
+}
+
+static void serviceSpeedPrompt() {
+  if (!speedPrompt) return;
+  const uint32_t idle = millis() - speedLastMs;
+  if (speedLen > 0 && idle > 1500) {
+    finishSpeedEntry();
+  } else if (speedLen == 0 && idle > 30000) {
+    speedPrompt = false;
+    LOGF("No speed entered. Gate stays %.1f km/h.\n", activeMinSpeedKph);
+  }
+}
+
 void loop() {
   // Commands arrive from USB serial or the BLE terminal; both land in the
   // same handler so behaviour cannot drift between them.
   if (Serial.available()) handleCommand(Serial.read());
   console.service();   // commands queued by the BLE write callback
+  serviceSpeedPrompt();
   gps.poll();
   buzzer.service();
   ble.service();
@@ -466,6 +513,22 @@ static void emitRawNmea(const String &line) {
 
 /// Commands, from USB serial or the BLE terminal.
 static void handleCommand(char c) {
+    if (speedPrompt) {
+      if ((c >= '0' && c <= '9') || c == '.') {
+        if (speedLen < sizeof(speedBuf) - 1) speedBuf[speedLen++] = c;
+        speedLastMs = millis();
+        return;
+      }
+      if (c == '\n' || c == '\r' || c == ' ') {
+        if (speedLen > 0) finishSpeedEntry();   // CR/LF right after 'b' is ignored
+        return;
+      }
+      speedPrompt = false;
+      speedLen = 0;
+      LOGF("Speed entry cancelled. Gate stays %.1f km/h.\n", activeMinSpeedKph);
+      // fall through: run this key as a normal command
+    }
+    if (c == '\n' || c == '\r' || c == ' ') return;
     if (faultMsg) {
       if (c == 'u') { LOGF("Entering firmware update mode.\n"); delay(200); enterUpdateMode(); }
       else LOGF("PathWatch %s (built %s %s) UID %s\nFATAL: %s. Only s and u work.\n",
@@ -497,12 +560,12 @@ static void handleCommand(char c) {
       enterUpdateMode();
     }
     else if (c == 'b') {
-      activeMinSpeedKph = (activeMinSpeedKph > 0) ? 0.0f : MIN_SPEED_KPH;
-      if (activeMinSpeedKph <= 0)
-        LOGF("BENCH MODE: speed gate OFF, detections record while stationary.\n"
-             "  Never ride like this. Send b again, or power-cycle, to restore.\n");
-      else
-        LOGF("Road mode: speed gate back to %.0f km/h.\n", activeMinSpeedKph);
+      speedPrompt = true;
+      speedLen = 0;
+      speedLastMs = millis();
+      LOGF("Speed gate is %.1f km/h. Send the new value in km/h:\n"
+           "  0 = bench mode (gate off), %.0f = default. Not saved.\n",
+           activeMinSpeedKph, MIN_SPEED_KPH);
     }
     else if (c == 'o') {
       oled.setFlipped(!oled.flipped());
@@ -524,6 +587,8 @@ static void handleCommand(char c) {
 
       LOGF("\nPathWatch %s (built %s %s)\n", FIRMWARE_VERSION, __DATE__, __TIME__);
       if (activeMinSpeedKph <= 0) LOGF("BENCH MODE (speed gate off)\n");
+      else LOGF("Speed gate %.1f km/h%s\n", activeMinSpeedKph,
+                activeMinSpeedKph != MIN_SPEED_KPH ? " (temporary, set with b)" : "");
       LOGF("UID %s | buffered %lu | fix %s | sats %d | hdop %.1f | %.1f km/h | %s\n",
            deviceUid.c_str(), (unsigned long)buffer.pending(),
            gps.hasFix() ? "yes" : "no", gps.satellites(), gps.hdop(),

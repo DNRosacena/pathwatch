@@ -119,8 +119,11 @@ to OTA one of them, it would strand the unit.
 `MIN_SPEED_KPH` is **6** in source (lowered from 10 in 0.3.12 at the user's
 request: the demo vehicle is a bicycle, handlebar-mounted). Keep it at 6
 unless the user asks. Bench testing uses the
-runtime **`b`** command, which sets `activeMinSpeedKph` to 0 until toggled
-back or power-cycled (deliberately never saved). Never "fix" a bench problem
+runtime **`b`** command: it prompts for a number on the next line and sets
+`activeMinSpeedKph` to it (0 = bench) until changed or power-cycled
+(deliberately never saved). The BLE console passes CR/LF through since
+0.3.13 so the prompt can see the end of the number; `handleCommand` drops
+them for every other command. Never "fix" a bench problem
 by lowering `MIN_SPEED_KPH` in source.
 
 ### Wire formats (must match the app)
@@ -144,7 +147,7 @@ by lowering `MIN_SPEED_KPH` in source.
 |---|---|
 | `s` | status: version + build time, UID, buffered, fix/sats/HDOP/speed, battery, skip counters, IMU resets, BLE drops + last reason |
 | `c` | calibrate (unit flat and still, 3 s), saved to NVS |
-| `b` | bench mode toggle (speed gate off), OLED shows `BENCH` |
+| `b` | asks for the speed gate on the next line: `0` = bench mode (gate off, OLED shows `BENCH`), any other number = gate in km/h (max 60). Never saved. Since 0.3.13 |
 | `x` | clear buffer |
 | `g` | raw NMEA echo toggle |
 | `u` | firmware update mode |
@@ -169,7 +172,7 @@ Bench sequence the user is following:
 2. BLE terminal → `s` (version 0.2.x, buffered 0).
 3. Near a window/outside → green LED, `s` shows `fix yes` (first fix 30–60 s).
 4. `c` with the unit still.
-5. `b` → bench mode.
+5. `b`, then `0` → bench mode.
 6. Firm tap → red flash, `buffered` rises.
 7. Disconnect terminal (**one BLE connection at a time**), sync from the
    PathWatch app → yellow LED, buffer drains, points appear on the map.

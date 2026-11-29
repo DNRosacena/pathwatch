@@ -98,14 +98,16 @@ static const uint32_t DETECTION_COOLDOWN_MS = 1200;
 // (1-2 km/h) both stay under it.
 static const float MIN_SPEED_KPH = 6.0f;
 
-// The gate actually in force. Starts at MIN_SPEED_KPH on every boot; the 'b'
-// command (USB or BLE) drops it to 0 so detections fire while stationary, to
-// prove the chain (detect -> flash -> BLE -> map) on a bench.
+// The gate actually in force. Starts at MIN_SPEED_KPH on every boot. The 'b'
+// command (USB or BLE) asks for a new value on the next line: 0 = bench mode
+// (detections fire while stationary, to prove detect -> flash -> BLE -> map),
+// anything else is the gate in km/h, up to SPEED_GATE_MAX_KPH.
 //
 // Deliberately NOT saved to NVS: at 0 the unit records every bump, knock and
 // handling jolt as a road defect, so bench mode must never survive into a
 // ride. A power cycle always puts the road value back.
 inline float activeMinSpeedKph = MIN_SPEED_KPH;
+static const float SPEED_GATE_MAX_KPH = 60.0f;
 
 // Horizontal dilution of precision. Above this the fix is too loose to pin a
 // defect to a lane, so the detection is not worth recording.
@@ -129,7 +131,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.3.12";  // bump on every OTA build
+static const char *FIRMWARE_VERSION = "0.3.13";  // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*

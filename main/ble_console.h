@@ -100,11 +100,12 @@ class BleConsole {
     void onWrite(BLECharacteristic *c) override {
       if (g_console == nullptr || g_console->onCommand_ == nullptr) return;
       String in = String(c->getValue().c_str());
-      // Queue only — see service(). Terminal apps append newlines, so act on
-      // the letters alone.
+      // Queue only — see service(). Line ends are passed through: the 'b'
+      // speed prompt uses them to know a number is complete. Single-letter
+      // commands ignore them (handleCommand drops CR/LF/space first).
       for (unsigned int i = 0; i < in.length(); i++) {
         char ch = in[i];
-        if (ch != '\n' && ch != '\r' && ch != ' ') g_console->enqueue(ch);
+        if (ch != ' ') g_console->enqueue(ch);
       }
     }
   };
