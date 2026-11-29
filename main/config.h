@@ -91,9 +91,12 @@ static const float G_CRITICAL = 1.60f;
  */
 static const uint32_t DETECTION_COOLDOWN_MS = 1200;
 
-// Below walking-ish pace a jolt is more likely a kerb, a gate, or the unit
-// being handled than a road defect.
-static const float MIN_SPEED_KPH = 10.0f;
+// Below walking pace a jolt is more likely a kerb, a gate, or the unit
+// being handled than a road defect. 6 km/h since 0.3.12, when the demo
+// vehicle became a bicycle (handlebar mount): 10 skipped slow riding, starts
+// and climbs. Walking the bike (4-5 km/h) and GPS speed jitter while stopped
+// (1-2 km/h) both stay under it.
+static const float MIN_SPEED_KPH = 6.0f;
 
 // The gate actually in force. Starts at MIN_SPEED_KPH on every boot; the 'b'
 // command (USB or BLE) drops it to 0 so detections fire while stationary, to
@@ -126,7 +129,7 @@ static const uint32_t MAX_BUFFERED_DETECTIONS = 300;
 #define CHAR_CONTROL "7a1f0002-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 #define CHAR_STATUS  "7a1f0003-5b1e-4c6a-9b2e-0c1a2b3c4d5e"
 
-static const char *FIRMWARE_VERSION = "0.3.11";  // bump on every OTA build
+static const char *FIRMWARE_VERSION = "0.3.12";  // bump on every OTA build
 
 // --------------------------------------------------------------- uploading --
 /*

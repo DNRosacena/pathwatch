@@ -161,7 +161,7 @@ Flash, open Serial at 115200, then:
 
 Device UID and BLE link state on the top line; GPS fix, satellites and HDOP;
 speed in large type, with a **"too slow"** marker when you are under the
-10 km/h gate — otherwise there is no way to tell why nothing is being
+6 km/h gate — otherwise there is no way to tell why nothing is being
 recorded. Below the divider: buffered count, the last detection's severity and
 peak g, and battery percentage. A detection flashes full-screen for a moment
 before the status view returns.

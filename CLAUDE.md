@@ -116,7 +116,9 @@ to OTA one of them, it would strand the unit.
 4. speed ≥ `activeMinSpeedKph` → else "too slow"
 5. HDOP ≤ 3.0 → else "poor hdop"
 
-`MIN_SPEED_KPH` is 10 in source and must stay 10. Bench testing uses the
+`MIN_SPEED_KPH` is **6** in source (lowered from 10 in 0.3.12 at the user's
+request: the demo vehicle is a bicycle, handlebar-mounted). Keep it at 6
+unless the user asks. Bench testing uses the
 runtime **`b`** command, which sets `activeMinSpeedKph` to 0 until toggled
 back or power-cycled (deliberately never saved). Never "fix" a bench problem
 by lowering `MIN_SPEED_KPH` in source.
